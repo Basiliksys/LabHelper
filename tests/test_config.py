@@ -1,0 +1,65 @@
+import json
+from labdefense import config as cfg_mod
+from labdefense.config import (
+    DEPRECATED_MODEL_MAP,
+    SUPPORTED_MODELS,
+    normalize_model_name,
+    upsert_lab_profile,
+)
+
+
+def test_model_normalization_preserves_current_and_migrates_deprecated():
+    for model_id in SUPPORTED_MODELS:
+        assert normalize_model_name(model_id) == model_id
+    for dep, target in DEPRECATED_MODEL_MAP.items():
+        assert normalize_model_name(dep) == target
+    assert normalize_model_name("") == "gemini-3.5-flash-lite"
+    assert normalize_model_name(None) == "gemini-3.5-flash-lite"
+
+
+def test_upsert_lab_profile_deduplicates_and_caps():
+    profiles = upsert_lab_profile([], "C:/Labs/Lab1", "C:/Labs/Lab1/rep.docx", name="ЛР1")
+    assert len(profiles) == 1
+    assert profiles[0]["name"] == "ЛР1"
+
+    profiles = upsert_lab_profile(profiles, "C:/Labs/Lab2", "", name="ЛР2")
+    assert len(profiles) == 2
+    assert profiles[0]["name"] == "ЛР2"
+
+    # Updating Lab1 moves it to the top without creating duplicates
+    profiles = upsert_lab_profile(profiles, "C:/Labs/Lab1", "C:/Labs/Lab1/rep.docx", name="ЛР1")
+    assert len(profiles) == 2
+    assert profiles[0]["name"] == "ЛР1"
+
+
+def test_save_and_migrate_api_key_out_of_config_json(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "config.json"
+    env_file = tmp_path / ".env"
+    stored = {}
+
+    monkeypatch.setattr(cfg_mod, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cfg_mod, "ENV_FILE", env_file)
+    monkeypatch.setattr(cfg_mod, "get_stored_api_key", lambda: stored.get("key", ""))
+    monkeypatch.setattr(cfg_mod, "set_stored_api_key", lambda k: stored.__setitem__("key", k) or True)
+
+    # Simulate legacy config.json containing a plaintext API key
+    cfg_file.write_text(
+        json.dumps({"gemini_api_key": "SECRET_KEY_123", "gemini_model": "gemini-3.5-flash-lite"}),
+        encoding="utf-8",
+    )
+
+    loaded = cfg_mod.load_config()
+    assert loaded["gemini_api_key"] == "SECRET_KEY_123"
+    assert stored["key"] == "SECRET_KEY_123"
+
+    # config.json must no longer contain gemini_api_key
+    on_disk = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert "gemini_api_key" not in on_disk
+
+    # Saving config also must not write gemini_api_key to disk
+    loaded["gemini_api_key"] = "NEW_SECRET_456"
+    cfg_mod.save_config(loaded)
+    on_disk2 = json.loads(cfg_file.read_text(encoding="utf-8"))
+    assert "gemini_api_key" not in on_disk2
+    assert stored["key"] == "NEW_SECRET_456"
+

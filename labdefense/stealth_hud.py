@@ -1,0 +1,1272 @@
+import re
+import sys
+import html
+import ctypes
+from pathlib import Path
+from PyQt5 import QtCore, QtGui, QtWidgets
+from typing import Callable, Optional
+
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from labdefense.config import SUPPORTED_MODELS, LIVE_MODELS, normalize_model_name, upsert_lab_profile
+from labdefense.answer_parser import parse_answer, verify_code_reference
+
+# Win32 Constants for stealth screen sharing
+WDA_NONE = 0x00000000
+WDA_EXCLUDEFROMCAPTURE = 0x00000011  # Windows 10 version 2004+
+
+
+def apply_window_stealth(widget: QtWidgets.QWidget, enable: bool = True) -> bool:
+    """Applies Windows API WDA_EXCLUDEFROMCAPTURE to hide a window from Zoom/Meet/OBS."""
+    try:
+        hwnd = int(widget.winId())
+        try:
+            pref = ctypes.c_int(2)  # DWMWCP_ROUND = 2
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), 4)
+        except Exception:
+            pass
+
+        flag = WDA_EXCLUDEFROMCAPTURE if enable else WDA_NONE
+        res = ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, flag)
+        return bool(res)
+    except Exception as e:
+        print(f"[StealthHUD] Error applying stealth mode: {e}")
+        return False
+
+
+def _short_model_name(model_name: str) -> str:
+    if not model_name:
+        return "auto"
+    short = model_name.replace("gemini-", "")
+    short = short.replace("-flash-lite", "-lite")
+    return short
+
+
+class StealthHUD(QtWidgets.QWidget):
+    signal_status = QtCore.pyqtSignal(str, str)  # text, color
+    signal_stream_update = QtCore.pyqtSignal(str)
+    signal_answer = QtCore.pyqtSignal(str)
+    signal_level = QtCore.pyqtSignal(float)
+    signal_toggle_visibility = QtCore.pyqtSignal()
+    signal_clear = QtCore.pyqtSignal()
+    signal_toggle_listen = QtCore.pyqtSignal()
+    signal_focus_input = QtCore.pyqtSignal()
+    signal_ask_clipboard = QtCore.pyqtSignal()
+    signal_ask_screen = QtCore.pyqtSignal()
+    signal_model_used = QtCore.pyqtSignal(str)
+    signal_live_transcript = QtCore.pyqtSignal(str)
+
+    def __init__(
+        self,
+        config: dict,
+        on_ask_text: Optional[Callable[[str], None]] = None,
+        on_ask_screen: Optional[Callable[[str, bytes], None]] = None,
+        on_generate_questions: Optional[Callable[[], None]] = None,
+        on_generate_summary: Optional[Callable[[], None]] = None,
+        on_generate_review: Optional[Callable[[], None]] = None,
+        on_change_mode: Optional[Callable[[str], None]] = None,
+        on_toggle_listen: Optional[Callable[[bool], None]] = None,
+        on_toggle_live: Optional[Callable[[bool], None]] = None,
+        on_force_answer: Optional[Callable[[], None]] = None,
+        on_change_source: Optional[Callable[[str], None]] = None,
+        on_clear_history: Optional[Callable[[], None]] = None,
+        on_save_config: Optional[Callable[[dict], None]] = None,
+        on_reload_context: Optional[Callable[[], str]] = None,
+        on_reset_stats: Optional[Callable[[], None]] = None,
+        on_close_app: Optional[Callable[[], None]] = None,
+    ):
+        super().__init__()
+        self.config = config
+        self.on_ask_text = on_ask_text
+        self.on_ask_screen = on_ask_screen
+        self.on_generate_questions = on_generate_questions
+        self.on_generate_summary = on_generate_summary
+        self.on_generate_review = on_generate_review
+        self.on_change_mode = on_change_mode
+        self.on_toggle_listen = on_toggle_listen
+        self.on_toggle_live = on_toggle_live
+        self.on_force_answer = on_force_answer
+        self.on_change_source = on_change_source
+        self.on_clear_history = on_clear_history
+        self.on_save_config = on_save_config
+        self.on_reload_context = on_reload_context
+        self.on_reset_stats = on_reset_stats
+        self.on_close_app = on_close_app
+
+        self.stealth_enabled = bool(self.config.get("stealth_mode", True))
+        self.live_enabled = bool(self.config.get("live_mode_enabled", False))
+        self.audio_source = self.config.get("audio_source", "both")
+        self.assistant_mode = (
+            self.config.get("assistant_mode", "defense")
+            if self.config.get("assistant_mode") in ("defense", "dub", "chat")
+            else "defense"
+        )
+        self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
+        self.hud_font_size = max(10, min(20, int(self.config.get("hud_font_size", 13))))
+        self._last_status_text = "Слухаю"
+        self._last_status_color = "#00e676"
+
+        self.is_stealth_active = False
+        self.is_listening = True
+        self.drag_position = None
+        self._completed_html = ""
+        self.context_text = ""
+        self._copied_code_blocks: list[str] = []
+        self._copied_answers: list[str] = []
+
+        self._resize_save_timer = QtCore.QTimer(self)
+        self._resize_save_timer.setSingleShot(True)
+        self._resize_save_timer.timeout.connect(self._persist_window_size)
+
+        self._init_ui()
+        self._connect_signals()
+
+    def _init_ui(self):
+        self.setWindowFlags(
+            QtCore.Qt.WindowStaysOnTopHint |
+            QtCore.Qt.FramelessWindowHint |
+            QtCore.Qt.Tool
+        )
+        self.setMinimumSize(440, 380)
+        self.setWindowOpacity(self.config.get("hud_opacity", 0.92))
+        self.resize(self.config.get("hud_width", 540), self.config.get("hud_height", 560))
+        self.setStyleSheet("background-color: #14161c;")
+
+        screen = QtWidgets.QApplication.primaryScreen().geometry()
+        self.move(max(0, screen.width() - self.width() - 30), 60)
+
+        main_layout = QtWidgets.QVBoxLayout(self)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.container = QtWidgets.QFrame(self)
+        self.container.setObjectName("container")
+        self.container.setStyleSheet("""
+            #container {
+                background-color: #14161c;
+                border: 1px solid rgba(255, 255, 255, 35);
+                border-radius: 8px;
+            }
+        """)
+
+        container_layout = QtWidgets.QVBoxLayout(self.container)
+        container_layout.setContentsMargins(12, 10, 12, 4)
+        container_layout.setSpacing(6)
+
+        # 1. Two-row Header Bar (prevents clipping at 440-540px width)
+        header_row1 = QtWidgets.QHBoxLayout()
+        header_row1.setSpacing(6)
+
+        self.indicator = QtWidgets.QLabel("●")
+        self.indicator.setStyleSheet("color: #00e676; font-size: 12px;")
+
+        self.title_label = QtWidgets.QLabel("LabDefense")
+        self.title_label.setStyleSheet("color: #e0e6ed; font-weight: bold; font-size: 12px;")
+
+        self.status_label = QtWidgets.QLabel()
+        self.status_label.setStyleSheet("color: #8da2b5; font-size: 11px;")
+
+        self.stealth_badge = QtWidgets.QPushButton("STEALTH: ON")
+        self.stealth_badge.setCursor(QtCore.Qt.PointingHandCursor)
+        self.stealth_badge.setToolTip("Приховати від демонстрації екрана та скріншотів (Увімк/Вимк)")
+        self.stealth_badge.clicked.connect(self._toggle_stealth_mode)
+
+        self.btn_live = QtWidgets.QPushButton("⚡ Live")
+        self.btn_live.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_live.setToolTip("Увімкнути/вимкнути Live API (потокова транскрипція або прямий WebSocket-діалог)")
+        self.btn_live.clicked.connect(self._toggle_live_mode)
+        self._update_live_button_ui()
+
+        btn_style = """
+            QPushButton {
+                background: rgba(255, 255, 255, 12);
+                border: 1px solid rgba(255, 255, 255, 22);
+                border-radius: 4px;
+                color: #cfd8dc;
+                font-size: 11px;
+                padding: 3px 7px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 30);
+                color: #ffffff;
+            }
+        """
+        self.btn_font_down = QtWidgets.QPushButton("A-")
+        self.btn_font_down.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_font_down.setToolTip("Зменшити шрифт відповіді")
+        self.btn_font_down.setStyleSheet(btn_style)
+        self.btn_font_down.clicked.connect(lambda: self._adjust_font_size(-1))
+
+        self.btn_font_up = QtWidgets.QPushButton("A+")
+        self.btn_font_up.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_font_up.setToolTip("Збільшити шрифт відповіді")
+        self.btn_font_up.setStyleSheet(btn_style)
+        self.btn_font_up.clicked.connect(lambda: self._adjust_font_size(1))
+
+        self.btn_source = QtWidgets.QPushButton()
+        self.btn_source.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_source.setToolTip("Джерело звуку: ПК + Мікрофон / Тільки ПК / Тільки Мікрофон")
+        self.btn_source.setStyleSheet(btn_style)
+        self.btn_source.clicked.connect(self._cycle_audio_source)
+        self._update_source_button_label()
+
+        self.btn_force = QtWidgets.QPushButton("Відповідь")
+        self.btn_force.setToolTip("Примусово обробити запитане зараз (Ctrl+Shift+Space)")
+        self.btn_force.setStyleSheet(btn_style)
+        self.btn_force.clicked.connect(self._handle_force_answer)
+
+        self.btn_listen = QtWidgets.QPushButton("Пауза")
+        self.btn_listen.setToolTip("Пауза / Старт прослуховування (Ctrl+Shift+L)")
+        self.btn_listen.setStyleSheet(btn_style)
+        self.btn_listen.clicked.connect(self._toggle_listening)
+
+        self.btn_clear = QtWidgets.QPushButton("Очистити")
+        self.btn_clear.setToolTip("Очистити екран та історію (Ctrl+Shift+C)")
+        self.btn_clear.setStyleSheet(btn_style)
+        self.btn_clear.clicked.connect(self.clear_content)
+
+        self.btn_settings = QtWidgets.QPushButton("Налашт.")
+        self.btn_settings.setToolTip("Налаштування API ключа, моделі, профілів та файлів")
+        self.btn_settings.setStyleSheet(btn_style)
+        self.btn_settings.clicked.connect(self._open_settings)
+
+        self.btn_close = QtWidgets.QPushButton("×")
+        self.btn_close.setStyleSheet("""
+            QPushButton {
+                background: rgba(255, 75, 75, 30);
+                border: 1px solid rgba(255, 75, 75, 60);
+                border-radius: 4px;
+                color: #ff9999;
+                font-size: 13px;
+                font-weight: bold;
+                padding: 1px 7px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 75, 75, 80);
+                color: #ffffff;
+            }
+        """)
+        self.btn_close.clicked.connect(self.close)
+
+        header_row1.addWidget(self.indicator)
+        header_row1.addWidget(self.title_label)
+        header_row1.addWidget(self.status_label)
+        header_row1.addStretch()
+        header_row1.addWidget(self.btn_live)
+        header_row1.addWidget(self.stealth_badge)
+        header_row1.addWidget(self.btn_close)
+
+        header_row2 = QtWidgets.QHBoxLayout()
+        header_row2.setSpacing(5)
+        header_row2.addWidget(self.btn_source)
+        header_row2.addWidget(self.btn_force)
+        header_row2.addWidget(self.btn_listen)
+        header_row2.addWidget(self.btn_clear)
+        header_row2.addStretch()
+        header_row2.addWidget(self.btn_font_down)
+        header_row2.addWidget(self.btn_font_up)
+        header_row2.addWidget(self.btn_settings)
+
+        container_layout.addLayout(header_row1)
+        container_layout.addLayout(header_row2)
+
+        # 2. Main Answer Display
+        self.text_display = QtWidgets.QTextBrowser()
+        self.text_display.setOpenExternalLinks(False)
+        self.text_display.setOpenLinks(False)
+        self.text_display.anchorClicked.connect(self._handle_anchor_clicked)
+        self._apply_display_font_size()
+        container_layout.addWidget(self.text_display)
+
+        # 3. Audio level progress bar
+        self.level_bar = QtWidgets.QProgressBar()
+        self.level_bar.setRange(0, 100)
+        self.level_bar.setValue(0)
+        self.level_bar.setFixedHeight(3)
+        self.level_bar.setTextVisible(False)
+        self.level_bar.setStyleSheet("""
+            QProgressBar {
+                background: rgba(255, 255, 255, 10);
+                border: none;
+            }
+            QProgressBar::chunk {
+                background: #00e676;
+            }
+        """)
+        container_layout.addWidget(self.level_bar)
+
+        # 3b. Live interim transcription caption bar (visible only while Live transcripts arrive)
+        self.live_caption_label = QtWidgets.QLabel("")
+        self.live_caption_label.setWordWrap(True)
+        self.live_caption_label.setStyleSheet(
+            "background: #10202b; color: #67e8f9; font-size: 11px; "
+            "padding: 4px 8px; border-radius: 4px; border: 1px solid rgba(34, 211, 238, 45);"
+        )
+        self.live_caption_label.setVisible(False)
+        container_layout.addWidget(self.live_caption_label)
+
+        # 4. Quick Actions Bar (Mode Switch + Smart Queries + Clipboard + Screen + Refresh)
+        actions_layout = QtWidgets.QHBoxLayout()
+        actions_layout.setSpacing(4)
+
+        quick_btn_style = """
+            QPushButton {
+                background: rgba(255, 255, 255, 9);
+                border: 1px solid rgba(255, 255, 255, 20);
+                border-radius: 4px;
+                color: #cbd5e1;
+                font-size: 11px;
+                padding: 3px 6px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 24);
+                color: #ffffff;
+            }
+        """
+
+        self.btn_mode = QtWidgets.QPushButton()
+        self.btn_mode.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_mode.setToolTip(
+            "Перемкнути режим AI: 'Суфлер' (по лабі) ↔ 'Дубляж' (без файлів, для будь-якої розмови) ↔ 'Чат' (детальний AI)"
+        )
+        self.btn_mode.clicked.connect(self._toggle_assistant_mode)
+
+        self.btn_quick_questions = QtWidgets.QPushButton("🎯 Питання")
+        self.btn_quick_questions.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_quick_questions.setToolTip("Згенерувати 5 імовірних питань викладача по цій лабі")
+        self.btn_quick_questions.setStyleSheet(quick_btn_style)
+        self.btn_quick_questions.clicked.connect(self._handle_quick_questions)
+
+        self.btn_quick_summary = QtWidgets.QPushButton("📋 Огляд")
+        self.btn_quick_summary.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_quick_summary.setToolTip("Короткий огляд коду, алгоритмів та вступне слово")
+        self.btn_quick_summary.setStyleSheet(quick_btn_style)
+        self.btn_quick_summary.clicked.connect(self._handle_quick_summary)
+
+        self.btn_review = QtWidgets.QPushButton("🔍 Рев'ю")
+        self.btn_review.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_review.setToolTip("Знайти потенційні баги, слабкі місця та питання «на засипку»")
+        self.btn_review.setStyleSheet(quick_btn_style)
+        self.btn_review.clicked.connect(self._handle_quick_review)
+
+        self.btn_clipboard = QtWidgets.QPushButton("📎 Буфер")
+        self.btn_clipboard.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_clipboard.setToolTip("Запитати по скопійованому тексту з буфера обміну (Ctrl+Shift+V)")
+        self.btn_clipboard.setStyleSheet(quick_btn_style)
+        self.btn_clipboard.clicked.connect(self._handle_ask_clipboard)
+
+        self.btn_screen = QtWidgets.QPushButton("📸 Екран")
+        self.btn_screen.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_screen.setToolTip(
+            "Зробити скріншот екрана (без цього вікна) і надіслати в Gemini (Ctrl+Shift+S)"
+        )
+        self.btn_screen.setStyleSheet(quick_btn_style)
+        self.btn_screen.clicked.connect(self._handle_ask_screen)
+
+        self.btn_refresh = QtWidgets.QPushButton("🔄")
+        self.btn_refresh.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_refresh.setToolTip("Перезавантажити файли лабораторної з диска")
+        self.btn_refresh.setStyleSheet(quick_btn_style)
+        self.btn_refresh.clicked.connect(self._handle_manual_refresh)
+
+        actions_layout.addWidget(self.btn_mode)
+        actions_layout.addWidget(self.btn_quick_questions)
+        actions_layout.addWidget(self.btn_quick_summary)
+        actions_layout.addWidget(self.btn_review)
+        actions_layout.addWidget(self.btn_clipboard)
+        actions_layout.addWidget(self.btn_screen)
+        actions_layout.addWidget(self.btn_refresh)
+        actions_layout.addStretch()
+
+        container_layout.addLayout(actions_layout)
+
+        # 5. Quick input for manual question
+        input_layout = QtWidgets.QHBoxLayout()
+        input_layout.setSpacing(6)
+
+        self.input_field = QtWidgets.QLineEdit()
+        self.input_field.setStyleSheet("""
+            QLineEdit {
+                background-color: #1c1f26;
+                border: 1px solid rgba(255, 255, 255, 20);
+                border-radius: 4px;
+                color: #ffffff;
+                padding: 5px 8px;
+                font-size: 12px;
+            }
+            QLineEdit:focus {
+                border: 1px solid #4da3ff;
+            }
+        """)
+        self.input_field.returnPressed.connect(self._handle_manual_ask)
+
+        self.btn_send = QtWidgets.QPushButton("OK")
+        self.btn_send.setStyleSheet("""
+            QPushButton {
+                background: #2563eb;
+                border: none;
+                border-radius: 4px;
+                color: white;
+                font-size: 12px;
+                padding: 5px 12px;
+            }
+            QPushButton:hover {
+                background: #1d4ed8;
+            }
+        """)
+        self.btn_send.clicked.connect(self._handle_manual_ask)
+
+        input_layout.addWidget(self.input_field)
+        input_layout.addWidget(self.btn_send)
+        container_layout.addLayout(input_layout)
+
+        # 6. Thin resize grip row
+        grip_layout = QtWidgets.QHBoxLayout()
+        grip_layout.setContentsMargins(0, 0, 0, 0)
+        grip_layout.addStretch()
+        self.size_grip = QtWidgets.QSizeGrip(self.container)
+        self.size_grip.setFixedSize(12, 10)
+        self.size_grip.setStyleSheet("background: transparent;")
+        grip_layout.addWidget(self.size_grip)
+        container_layout.addLayout(grip_layout)
+
+        main_layout.addWidget(self.container)
+
+        self._update_mode_ui()
+        self.update_status("Слухаю", "#00e676")
+
+    def _connect_signals(self):
+        self.signal_status.connect(self.update_status)
+        self.signal_stream_update.connect(self.display_stream_chunk)
+        self.signal_answer.connect(self.display_answer)
+        self.signal_level.connect(self.update_audio_level)
+        self.signal_toggle_visibility.connect(self._toggle_visibility_slot)
+        self.signal_clear.connect(self.clear_content)
+        self.signal_toggle_listen.connect(self._toggle_listening)
+        self.signal_focus_input.connect(self._focus_input_slot)
+        self.signal_ask_clipboard.connect(self._handle_ask_clipboard)
+        self.signal_ask_screen.connect(self._handle_ask_screen)
+        self.signal_model_used.connect(self._on_model_used_slot)
+        self.signal_live_transcript.connect(self.update_live_transcript)
+
+    def _apply_display_font_size(self):
+        self.text_display.setStyleSheet(f"""
+            QTextBrowser {{
+                background-color: #0e1015;
+                border: 1px solid rgba(255, 255, 255, 14);
+                border-radius: 6px;
+                color: #e6edf3;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: {self.hud_font_size}px;
+                padding: 8px;
+            }}
+        """)
+
+    def _adjust_font_size(self, delta: int):
+        new_size = max(10, min(20, self.hud_font_size + delta))
+        if new_size == self.hud_font_size:
+            return
+        self.hud_font_size = new_size
+        self.config["hud_font_size"] = new_size
+        self._apply_display_font_size()
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def _persist_window_size(self):
+        self.config["hud_width"] = self.width()
+        self.config["hud_height"] = self.height()
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.isVisible():
+            self._resize_save_timer.start(500)
+
+    def _handle_anchor_clicked(self, url: QtCore.QUrl):
+        target = url.toString()
+        if target.startswith("copycode:"):
+            try:
+                idx = int(target.split(":", 1)[1])
+                if 0 <= idx < len(self._copied_code_blocks):
+                    QtWidgets.QApplication.clipboard().setText(self._copied_code_blocks[idx])
+                    self._flash_copied_status("Скопійовано код!")
+            except (ValueError, IndexError):
+                pass
+            return
+
+        if target.startswith("copyans:"):
+            try:
+                idx = int(target.split(":", 1)[1])
+                if 0 <= idx < len(self._copied_answers):
+                    QtWidgets.QApplication.clipboard().setText(self._copied_answers[idx])
+                    self._flash_copied_status("Скопійовано відповідь!")
+            except (ValueError, IndexError):
+                pass
+            return
+
+        if url.scheme() in ("http", "https"):
+            QtGui.QDesktopServices.openUrl(url)
+
+    def _flash_copied_status(self, message: str):
+        prev_text = self._last_status_text
+        prev_color = self._last_status_color
+        self.status_label.setText(f"{message} [{_short_model_name(self.active_model_name)}]")
+        self.indicator.setStyleSheet("color: #38ef7d; font-size: 12px;")
+
+        def _restore():
+            # Only restore if another active status didn't supersede the flash
+            if self.status_label.text().startswith(message):
+                self.update_status(prev_text, prev_color)
+
+        QtCore.QTimer.singleShot(1400, _restore)
+
+    def _update_mode_ui(self):
+        if self.assistant_mode == "chat":
+            self.btn_mode.setText("💬 Чат")
+            self.btn_mode.setStyleSheet(
+                "QPushButton { color: #93c5fd; font-size: 11px; font-weight: bold; padding: 3px 7px; "
+                "background: rgba(59, 130, 246, 32); border: 1px solid rgba(59, 130, 246, 85); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(59, 130, 246, 55); }"
+            )
+            self.input_field.setPlaceholderText("Запитайте будь-що (Enter) або Ctrl+Shift+Q...")
+        elif self.assistant_mode == "dub":
+            self.btn_mode.setText("🎙 Дубляж")
+            self.btn_mode.setStyleSheet(
+                "QPushButton { color: #fcd34d; font-size: 11px; font-weight: bold; padding: 3px 7px; "
+                "background: rgba(245, 158, 11, 30); border: 1px solid rgba(245, 158, 11, 85); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(245, 158, 11, 52); }"
+            )
+            self.input_field.setPlaceholderText("Режим дубляжу без файлів (Enter) або слухаю голос...")
+        else:
+            self.btn_mode.setText("🎤 Суфлер")
+            self.btn_mode.setStyleSheet(
+                "QPushButton { color: #6ee7b7; font-size: 11px; font-weight: bold; padding: 3px 7px; "
+                "background: rgba(16, 185, 129, 28); border: 1px solid rgba(16, 185, 129, 80); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(16, 185, 129, 48); }"
+            )
+            self.input_field.setPlaceholderText("Питання викладача (Enter) або Ctrl+Shift+Q...")
+
+    def _toggle_assistant_mode(self):
+        order = ("defense", "dub", "chat")
+        idx = order.index(self.assistant_mode) if self.assistant_mode in order else 0
+        self.assistant_mode = order[(idx + 1) % len(order)]
+        self.config["assistant_mode"] = self.assistant_mode
+        self._update_mode_ui()
+        if self.on_change_mode:
+            self.on_change_mode(self.assistant_mode)
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def _apply_stealth_mode(self):
+        if self.stealth_enabled:
+            ok = apply_window_stealth(self, enable=True)
+            self.is_stealth_active = ok
+            if ok:
+                self.stealth_badge.setText("STEALTH: ON")
+                self.stealth_badge.setStyleSheet(
+                    "QPushButton { color: #38ef7d; font-size: 10px; font-weight: bold; padding: 3px 6px; "
+                    "background: rgba(56, 239, 125, 20); border: 1px solid rgba(56, 239, 125, 50); border-radius: 4px; }"
+                    "QPushButton:hover { background: rgba(56, 239, 125, 40); }"
+                )
+            else:
+                self.stealth_badge.setText("STEALTH: ERR")
+                self.stealth_badge.setStyleSheet(
+                    "QPushButton { color: #ffaa00; font-size: 10px; font-weight: bold; padding: 3px 6px; "
+                    "background: rgba(255, 170, 0, 20); border: 1px solid rgba(255, 170, 0, 50); border-radius: 4px; }"
+                )
+        else:
+            apply_window_stealth(self, enable=False)
+            self.is_stealth_active = False
+            self.stealth_badge.setText("STEALTH: OFF")
+            self.stealth_badge.setStyleSheet(
+                "QPushButton { color: #90a4ae; font-size: 10px; font-weight: bold; padding: 3px 6px; "
+                "background: rgba(255, 255, 255, 10); border: 1px solid rgba(255, 255, 255, 25); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(255, 255, 255, 25); }"
+            )
+
+    def _update_live_button_ui(self):
+        if self.live_enabled:
+            self.btn_live.setText("⚡ Live: ON")
+            self.btn_live.setStyleSheet(
+                "QPushButton { color: #22d3ee; font-size: 10px; font-weight: bold; padding: 3px 6px; "
+                "background: rgba(34, 211, 238, 28); border: 1px solid rgba(34, 211, 238, 90); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(34, 211, 238, 48); }"
+            )
+        else:
+            self.btn_live.setText("⚡ Live")
+            self.btn_live.setStyleSheet(
+                "QPushButton { color: #90a4ae; font-size: 10px; font-weight: bold; padding: 3px 6px; "
+                "background: rgba(255, 255, 255, 10); border: 1px solid rgba(255, 255, 255, 25); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(255, 255, 255, 25); color: #ffffff; }"
+            )
+
+    def _toggle_live_mode(self):
+        self.live_enabled = not self.live_enabled
+        self.config["live_mode_enabled"] = self.live_enabled
+        self._update_live_button_ui()
+        if not self.live_enabled:
+            self.update_live_transcript("")
+        if self.on_toggle_live:
+            self.on_toggle_live(self.live_enabled)
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    @QtCore.pyqtSlot(str)
+    def update_live_transcript(self, text: str):
+        cleaned = (text or "").strip()
+        if cleaned:
+            self.live_caption_label.setText(f"⚡ Live: {cleaned}")
+            self.live_caption_label.setVisible(True)
+        else:
+            self.live_caption_label.clear()
+            self.live_caption_label.setVisible(False)
+
+    def _toggle_stealth_mode(self):
+        self.stealth_enabled = not self.stealth_enabled
+        self.config["stealth_mode"] = self.stealth_enabled
+        self._apply_stealth_mode()
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def _update_source_button_label(self):
+        labels = {
+            "both": "Звук: Все",
+            "loopback": "Звук: ПК",
+            "mic": "Звук: Мікр",
+        }
+        self.btn_source.setText(labels.get(self.audio_source, "Звук: Все"))
+
+    def _cycle_audio_source(self):
+        order = ["both", "loopback", "mic"]
+        idx = order.index(self.audio_source) if self.audio_source in order else 0
+        self.audio_source = order[(idx + 1) % len(order)]
+        self.config["audio_source"] = self.audio_source
+        self._update_source_button_label()
+        if self.on_change_source:
+            self.on_change_source(self.audio_source)
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_stealth_mode()
+
+    def closeEvent(self, event):
+        if self._resize_save_timer.isActive():
+            self._resize_save_timer.stop()
+            self._persist_window_size()
+        if self.on_close_app:
+            self.on_close_app()
+        event.accept()
+        QtWidgets.QApplication.quit()
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            self.drag_position = event.globalPos() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() == QtCore.Qt.LeftButton and self.drag_position is not None:
+            self.move(event.globalPos() - self.drag_position)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton:
+            self.drag_position = None
+            event.accept()
+
+    @QtCore.pyqtSlot()
+    def _toggle_visibility_slot(self):
+        self.setVisible(not self.isVisible())
+
+    @QtCore.pyqtSlot()
+    def _focus_input_slot(self):
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        self.input_field.setFocus()
+
+    @QtCore.pyqtSlot()
+    def _toggle_listening(self):
+        self.is_listening = not self.is_listening
+        if self.is_listening:
+            self.btn_listen.setText("Пауза")
+            self.update_status("Слухаю", "#00e676")
+        else:
+            self.btn_listen.setText("Старт")
+            self.update_status("Пауза", "#ffaa00")
+
+        if self.on_toggle_listen:
+            self.on_toggle_listen(self.is_listening)
+
+    def _handle_force_answer(self):
+        if self.on_force_answer:
+            self.on_force_answer()
+
+    def append_info(self, html_str: str):
+        self._completed_html += html_str
+        self.text_display.setHtml(self._completed_html)
+        self.text_display.verticalScrollBar().setValue(
+            self.text_display.verticalScrollBar().maximum()
+        )
+
+    def _append_user_question(self, label: str, text: str):
+        safe_label = html.escape(label)
+        safe_text = html.escape(text.strip())
+        if len(safe_text) > 500:
+            safe_text = safe_text[:500] + "…"
+        self._completed_html += (
+            "<div style='background: #1a2233; padding: 6px 10px; margin-bottom: 6px; "
+            "border-right: 2px solid #60a5fa; border-radius: 4px; color: #dbeafe;'>"
+            f"<span style='color: #93c5fd; font-weight: bold; font-size: 11px;'>{safe_label}: </span>"
+            f"<span>{safe_text}</span>"
+            "</div>"
+        )
+        self.text_display.setHtml(self._completed_html)
+        self.text_display.verticalScrollBar().setValue(
+            self.text_display.verticalScrollBar().maximum()
+        )
+
+    def _handle_manual_ask(self):
+        text = self.input_field.text().strip()
+        if not text:
+            return
+        self.input_field.clear()
+        self._append_user_question("Ви", text)
+        self.update_status("Обробка...", "#b388ff")
+        if self.on_ask_text:
+            self.on_ask_text(text)
+
+    @QtCore.pyqtSlot()
+    def _handle_ask_clipboard(self):
+        clip_text = QtWidgets.QApplication.clipboard().text().strip()
+        if not clip_text:
+            self.append_info(
+                "<div style='color: #fbbf24; font-size: 11px; margin-bottom: 4px;'>"
+                "Буфер обміну порожній — спочатку скопіюйте текст питання або помилку.</div>"
+            )
+            return
+
+        typed = self.input_field.text().strip()
+        if typed:
+            self.input_field.clear()
+            prompt = f"{typed}\n\n{clip_text}"
+        else:
+            prompt = clip_text
+
+        self._append_user_question("📎 З буфера", prompt)
+        self.update_status("Обробка...", "#b388ff")
+        if self.on_ask_text:
+            self.on_ask_text(prompt)
+
+    def _capture_screen_png(self) -> Optional[bytes]:
+        try:
+            screen = (
+                QtWidgets.QApplication.screenAt(self.frameGeometry().center())
+                or QtWidgets.QApplication.primaryScreen()
+            )
+            if not screen:
+                return None
+            pixmap = screen.grabWindow(0)
+            if pixmap.isNull():
+                return None
+            if pixmap.width() > 1920:
+                pixmap = pixmap.scaledToWidth(1920, QtCore.Qt.SmoothTransformation)
+            ba = QtCore.QByteArray()
+            buf = QtCore.QBuffer(ba)
+            buf.open(QtCore.QIODevice.WriteOnly)
+            pixmap.save(buf, "PNG")
+            buf.close()
+            return bytes(ba)
+        except Exception as e:
+            print(f"[StealthHUD] Screen capture error: {e}")
+            return None
+
+    @QtCore.pyqtSlot()
+    def _handle_ask_screen(self):
+        png_bytes = self._capture_screen_png()
+        if not png_bytes:
+            self.append_info(
+                "<div style='color: #f87171; font-size: 11px; margin-bottom: 4px;'>"
+                "Не вдалося зробити скріншот екрана.</div>"
+            )
+            return
+
+        typed = self.input_field.text().strip()
+        if typed:
+            self.input_field.clear()
+        label_text = typed or "Проаналізувати те, що зараз на екрані"
+        self._append_user_question("📸 Екран", label_text)
+        self.update_status("Аналіз екрана...", "#b388ff")
+        if self.on_ask_screen:
+            self.on_ask_screen(typed, png_bytes)
+
+    def _handle_quick_questions(self):
+        self._append_user_question("🎯 Запит", "Типові питання викладача по лабораторній")
+        self.update_status("Генерація...", "#b388ff")
+        if self.on_generate_questions:
+            self.on_generate_questions()
+
+    def _handle_quick_summary(self):
+        self._append_user_question("📋 Запит", "Стислий огляд лабораторної роботи")
+        self.update_status("Аналіз лаби...", "#b388ff")
+        if self.on_generate_summary:
+            self.on_generate_summary()
+
+    def _handle_quick_review(self):
+        self._append_user_question("🔍 Запит", "Пошук слабких місць, багів та питань «на засипку»")
+        self.update_status("Рев'ю коду...", "#b388ff")
+        if self.on_generate_review:
+            self.on_generate_review()
+
+    def _handle_manual_refresh(self):
+        if self.on_reload_context:
+            summary = html.escape(self.on_reload_context())
+            self.append_info(
+                f"<div style='color: #8b949e; font-size: 11px; margin-bottom: 4px;'>🔄 {summary}</div>"
+            )
+
+    @QtCore.pyqtSlot()
+    def clear_content(self):
+        self._completed_html = ""
+        self._copied_code_blocks.clear()
+        self._copied_answers.clear()
+        self.text_display.clear()
+        self.update_live_transcript("")
+        if self.on_clear_history:
+            self.on_clear_history()
+
+    @QtCore.pyqtSlot(str)
+    def _on_model_used_slot(self, model_name: str):
+        self.active_model_name = model_name
+        self.update_status(self._last_status_text, self._last_status_color)
+
+    @QtCore.pyqtSlot(str, str)
+    def update_status(self, text: str, color: str = "#8da2b5"):
+        self._last_status_text = text
+        self._last_status_color = color
+        short_model = _short_model_name(self.active_model_name)
+        self.status_label.setText(f"{text} [{short_model}]")
+        self.indicator.setStyleSheet(f"color: {color}; font-size: 12px;")
+
+    @QtCore.pyqtSlot(float)
+    def update_audio_level(self, rms: float):
+        threshold = max(20.0, float(self.config.get("vad_silence_threshold", 90.0)))
+        norm = min(100, int((rms / (threshold * 4.0)) * 100))
+        self.level_bar.setValue(norm)
+
+    @QtCore.pyqtSlot(str)
+    def display_stream_chunk(self, partial_markdown: str):
+        html_block = self._format_markdown_to_html(partial_markdown, register_copy=False)
+        self.text_display.setHtml(self._completed_html + html_block)
+        self.text_display.verticalScrollBar().setValue(
+            self.text_display.verticalScrollBar().maximum()
+        )
+
+    @QtCore.pyqtSlot(str)
+    def display_answer(self, markdown_text: str):
+        cleaned = markdown_text.strip()
+        if cleaned in ("[SKIP]", "[CANCELLED]"):
+            self.text_display.setHtml(self._completed_html)
+            if self.is_listening:
+                self.update_status("Слухаю", "#00e676")
+            return
+
+        html_block = self._format_markdown_to_html(markdown_text, register_copy=True)
+        self._completed_html += html_block
+        self.text_display.setHtml(self._completed_html)
+        self.text_display.verticalScrollBar().setValue(
+            self.text_display.verticalScrollBar().maximum()
+        )
+        self.update_live_transcript("")
+        if self.is_listening:
+            self.update_status("Слухаю", "#00e676")
+        else:
+            self.update_status("Пауза", "#ffaa00")
+
+    @staticmethod
+    def _clean_inline_latex(text: str) -> str:
+        """Converts raw $...$ LaTeX fragments into readable Unicode for speaking aloud."""
+        if "$" not in text and "\\" not in text:
+            return text
+
+        replacements = {
+            r"\alpha": "α", r"\beta": "β", r"\gamma": "γ", r"\delta": "δ",
+            r"\epsilon": "ε", r"\theta": "θ", r"\lambda": "λ", r"\mu": "μ",
+            r"\pi": "π", r"\sigma": "σ", r"\phi": "φ", r"\omega": "ω",
+            r"\sum": "∑", r"\prod": "∏", r"\sqrt": "√",
+            r"\leq": "≤", r"\le": "≤", r"\geq": "≥", r"\ge": "≥",
+            r"\neq": "≠", r"\approx": "≈", r"\times": "×", r"\cdot": "·",
+            r"\pm": "±", r"\infty": "∞", r"\rightarrow": "→", r"\to": "→",
+        }
+        subscripts = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+
+        def _convert_math(expr: str) -> str:
+            res = re.sub(r"\\frac\{([^}]+)\}\{([^}]+)\}", r"(\1)/(\2)", expr)
+            for cmd, uni in replacements.items():
+                res = res.replace(cmd, uni)
+            res = re.sub(r"_\{([0-9]+)\}", lambda m: m.group(1).translate(subscripts), res)
+            res = re.sub(r"_([0-9])", lambda m: m.group(1).translate(subscripts), res)
+            res = res.replace("^2", "²").replace("^3", "³").replace("^n", "ⁿ")
+            return res
+
+        return re.sub(r"\$([^$]+)\$", lambda m: _convert_math(m.group(1)), text)
+
+    def _format_inline_styles(self, safe_line: str) -> str:
+        safe_line = self._clean_inline_latex(safe_line)
+        safe_line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe_line)
+        safe_line = re.sub(
+            r"`([^`]+)`",
+            r"<span style='background: #1e2430; color: #79c0ff; padding: 1px 4px; font-family: Consolas, monospace;'>\1</span>",
+            safe_line
+        )
+        return safe_line
+
+    def _render_code_block_html(self, raw_code_lines: list[str], register_copy: bool) -> str:
+        escaped_lines = [html.escape(l).replace(" ", "&nbsp;") for l in raw_code_lines]
+        code_html = "<br>".join(escaped_lines)
+        header_html = ""
+        if register_copy:
+            code_idx = len(self._copied_code_blocks)
+            self._copied_code_blocks.append("\n".join(raw_code_lines))
+            header_html = (
+                "<div style='background: #0d1117; border-bottom: 1px solid #262b36; "
+                "padding: 2px 6px; text-align: right;'>"
+                f"<a href='copycode:{code_idx}' style='color: #79c0ff; font-size: 10px; "
+                "text-decoration: none;'>[📋 Копіювати код]</a></div>"
+            )
+        return (
+            "<div style='background: #090b0f; border: 1px solid #262b36; margin: 4px 0;'>"
+            f"{header_html}"
+            f"<div style='padding: 6px 8px; font-family: Consolas, monospace; "
+            f"font-size: 12px; color: #a5d6ff;'>{code_html}</div></div>"
+        )
+
+    def set_context_text(self, context_text: str):
+        self.context_text = context_text or ""
+
+    def _render_markdown_lines(self, text: str, register_copy: bool = False) -> list[str]:
+        lines = text.split("\n")
+        formatted = []
+        in_code_block = False
+        code_lines: list[str] = []
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped.startswith("```"):
+                if not in_code_block:
+                    in_code_block = True
+                    code_lines = []
+                else:
+                    in_code_block = False
+                    formatted.append(self._render_code_block_html(code_lines, register_copy))
+                continue
+
+            if in_code_block:
+                code_lines.append(line)
+                continue
+
+            if not stripped:
+                continue
+
+            safe = self._format_inline_styles(html.escape(stripped))
+            if stripped.lower().startswith(("питання:", "почуто:")):
+                formatted.append(f"<div style='color: #90caf9; font-weight: bold; margin-bottom: 4px;'>{safe}</div>")
+            elif stripped.startswith("#"):
+                clean = self._format_inline_styles(html.escape(stripped.lstrip("# ")))
+                formatted.append(f"<div style='color: #90caf9; font-weight: bold; margin-top: 5px; margin-bottom: 2px;'>{clean}</div>")
+            elif stripped.startswith(("• ", "* ", "- ")):
+                clean = self._format_inline_styles(html.escape(stripped[2:].lstrip()))
+                formatted.append(f"<div style='margin-left: 8px; margin-top: 3px; color: #c9d1d9;'>– {clean}</div>")
+            else:
+                formatted.append(f"<div style='margin-bottom: 3px; color: #f0f6fc;'>{safe}</div>")
+
+        if in_code_block and code_lines:
+            formatted.append(self._render_code_block_html(code_lines, register_copy))
+
+        return formatted
+
+    def _format_markdown_to_html(self, text: str, register_copy: bool = False) -> str:
+        parsed = parse_answer(text)
+        if parsed.is_structured:
+            formatted = []
+            if parsed.heard:
+                safe_heard = self._format_inline_styles(html.escape(parsed.heard))
+                formatted.append(
+                    f"<div style='color: #90caf9; font-weight: bold; margin-bottom: 4px;'>"
+                    f"Почуто: {safe_heard}</div>"
+                )
+            if parsed.say_now:
+                safe_say = self._format_inline_styles(html.escape(parsed.say_now))
+                say_size = min(22, self.hud_font_size + 2)
+                formatted.append(
+                    "<div style='background: rgba(16, 185, 129, 18); border-left: 3px solid #10b981; "
+                    f"padding: 6px 8px; margin: 4px 0; font-size: {say_size}px; "
+                    f"font-weight: 600; color: #f8fafc;'>{safe_say}</div>"
+                )
+            if parsed.add_more:
+                formatted.extend(self._render_markdown_lines(parsed.add_more, register_copy))
+            verified_ref = verify_code_reference(parsed.reference, self.context_text)
+            if verified_ref:
+                safe_ref = html.escape(verified_ref)
+                formatted.append(
+                    f"<div style='color: #94a3b8; font-size: 11px; margin-top: 4px; "
+                    f"font-family: Consolas, monospace;'>Уточнення: {safe_ref}</div>"
+                )
+        else:
+            formatted = self._render_markdown_lines(text, register_copy)
+
+        copy_ans_bar = ""
+        if register_copy and text.strip():
+            ans_idx = len(self._copied_answers)
+            self._copied_answers.append(text.strip())
+            copy_ans_bar = (
+                "<div style='text-align: right; margin-bottom: 2px;'>"
+                f"<a href='copyans:{ans_idx}' style='color: #7dd3fc; font-size: 10px; "
+                "text-decoration: none;'>[📋 Копіювати]</a></div>"
+            )
+
+        return (
+            "<div style='background: #151821; padding: 8px 10px; "
+            "margin-bottom: 8px; border-left: 2px solid #3b82f6;'>"
+            f"{copy_ans_bar}{''.join(formatted)}"
+            "</div>"
+        )
+
+    def _open_settings(self):
+        dialog = SettingsDialog(self.config, self, on_reset_stats=self.on_reset_stats)
+        if dialog.exec_() == QtWidgets.QDialog.Accepted:
+            new_conf = dialog.get_values()
+            self.config.update(new_conf)
+            self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
+            self.update_status(self._last_status_text, self._last_status_color)
+            if self.on_save_config:
+                self.on_save_config(self.config)
+            if self.on_reload_context:
+                summary = html.escape(self.on_reload_context())
+                self.append_info(f"<div style='color: #8b949e; font-size: 11px; margin-bottom: 4px;'>{summary}</div>")
+
+
+class SettingsDialog(QtWidgets.QDialog):
+    def __init__(self, config: dict, parent=None, on_reset_stats: Optional[Callable[[], None]] = None):
+        super().__init__(parent)
+        self.config = config
+        self.on_reset_stats = on_reset_stats
+        self.profiles: list[dict] = [
+            dict(p) for p in (config.get("lab_profiles") or []) if isinstance(p, dict)
+        ]
+        self.setWindowTitle("Налаштування LabDefense")
+        self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
+        self.resize(500, 590)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #1a1d24;
+                color: #e0e6ed;
+            }
+            QLabel {
+                color: #cfd8dc;
+                font-size: 12px;
+            }
+            QLineEdit, QSpinBox, QComboBox {
+                background: #252932;
+                border: 1px solid #3d4452;
+                border-radius: 4px;
+                color: white;
+                padding: 6px;
+                font-size: 12px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #252932;
+                color: white;
+                selection-background-color: #2563eb;
+            }
+            QPushButton {
+                background: #2563eb;
+                border: none;
+                border-radius: 4px;
+                color: white;
+                padding: 6px 12px;
+                font-size: 12px;
+            }
+            QPushButton:hover {
+                background: #1d4ed8;
+            }
+        """)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setSpacing(9)
+
+        layout.addWidget(QtWidgets.QLabel("Gemini API Key:"))
+        self.input_key = QtWidgets.QLineEdit(config.get("gemini_api_key", ""))
+        self.input_key.setEchoMode(QtWidgets.QLineEdit.Password)
+        layout.addWidget(self.input_key)
+
+        layout.addWidget(QtWidgets.QLabel("Основна модель Gemini (при збої автоматично спрацює fallback):"))
+        self.combo_model = QtWidgets.QComboBox()
+        current_model = normalize_model_name(config.get("gemini_model"))
+        for model_id, description in SUPPORTED_MODELS.items():
+            self.combo_model.addItem(f"{model_id} — {description}", model_id)
+        if current_model not in SUPPORTED_MODELS:
+            self.combo_model.addItem(current_model, current_model)
+        idx = self.combo_model.findData(current_model)
+        if idx >= 0:
+            self.combo_model.setCurrentIndex(idx)
+        layout.addWidget(self.combo_model)
+
+        layout.addWidget(QtWidgets.QLabel("Live API модель (для режиму ⚡ Live):"))
+        self.combo_live_model = QtWidgets.QComboBox()
+        current_live_model = (config.get("live_model") or "gemini-3.5-transcribe-live").strip()
+        for model_id, description in LIVE_MODELS.items():
+            self.combo_live_model.addItem(f"{model_id} — {description}", model_id)
+        if current_live_model not in LIVE_MODELS:
+            self.combo_live_model.addItem(current_live_model, current_live_model)
+        live_idx = self.combo_live_model.findData(current_live_model)
+        if live_idx >= 0:
+            self.combo_live_model.setCurrentIndex(live_idx)
+        layout.addWidget(self.combo_live_model)
+
+        layout.addWidget(QtWidgets.QLabel("Профіль лабораторної (швидке перемикання між предметами):"))
+        profile_layout = QtWidgets.QHBoxLayout()
+        self.combo_profile = QtWidgets.QComboBox()
+        self.combo_profile.currentIndexChanged.connect(self._on_profile_selected)
+        btn_save_prof = QtWidgets.QPushButton("💾 Зберегти")
+        btn_save_prof.setToolTip("Зберегти поточну папку та звіт як профіль")
+        btn_save_prof.clicked.connect(self._save_current_profile)
+        btn_del_prof = QtWidgets.QPushButton("🗑")
+        btn_del_prof.setToolTip("Видалити обраний профіль")
+        btn_del_prof.clicked.connect(self._delete_selected_profile)
+        profile_layout.addWidget(self.combo_profile, 1)
+        profile_layout.addWidget(btn_save_prof)
+        profile_layout.addWidget(btn_del_prof)
+        layout.addLayout(profile_layout)
+
+        layout.addWidget(QtWidgets.QLabel("Папка з кодом лабораторної:"))
+        lab_dir_layout = QtWidgets.QHBoxLayout()
+        self.input_lab_dir = QtWidgets.QLineEdit(config.get("lab_directory", ""))
+        btn_browse_lab = QtWidgets.QPushButton("Огляд...")
+        btn_browse_lab.clicked.connect(self._browse_lab)
+        lab_dir_layout.addWidget(self.input_lab_dir)
+        lab_dir_layout.addWidget(btn_browse_lab)
+        layout.addLayout(lab_dir_layout)
+
+        layout.addWidget(QtWidgets.QLabel("Файл звіту / документації (.md, .txt, .docx, .pdf):"))
+        report_layout = QtWidgets.QHBoxLayout()
+        self.input_report = QtWidgets.QLineEdit(config.get("report_file", ""))
+        btn_browse_rep = QtWidgets.QPushButton("Огляд...")
+        btn_browse_rep.clicked.connect(self._browse_report)
+        report_layout.addWidget(self.input_report)
+        report_layout.addWidget(btn_browse_rep)
+        layout.addLayout(report_layout)
+
+        layout.addWidget(QtWidgets.QLabel("Поріг чутливості звуку (RMS, менше = чутливіше, станд. 90):"))
+        self.input_threshold = QtWidgets.QSpinBox()
+        self.input_threshold.setRange(15, 3000)
+        self.input_threshold.setSingleStep(15)
+        self.input_threshold.setValue(int(config.get("vad_silence_threshold", 90)))
+        layout.addWidget(self.input_threshold)
+
+        stats_row = QtWidgets.QHBoxLayout()
+        self.check_auto_rank = QtWidgets.QCheckBox("Авто-рейтинг моделей за реальною швидкістю")
+        self.check_auto_rank.setChecked(bool(config.get("auto_rank_models", True)))
+        self.check_auto_rank.setStyleSheet("color: #cfd8dc; font-size: 12px;")
+        self.btn_reset_stats = QtWidgets.QPushButton("Скинути статистику")
+        self.btn_reset_stats.clicked.connect(self._handle_reset_stats)
+        stats_row.addWidget(self.check_auto_rank, 1)
+        stats_row.addWidget(self.btn_reset_stats)
+        layout.addLayout(stats_row)
+
+        self._refresh_profile_combo()
+
+        layout.addStretch()
+
+        btns = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.config.get("stealth_mode", True):
+            apply_window_stealth(self, enable=True)
+
+    def _refresh_profile_combo(self, select_idx: int = 0):
+        self.combo_profile.blockSignals(True)
+        self.combo_profile.clear()
+        self.combo_profile.addItem("— Оберіть збережений профіль —", None)
+        for i, prof in enumerate(self.profiles):
+            name = prof.get("name") or Path(prof.get("lab_directory", "")).name or f"Профіль {i + 1}"
+            self.combo_profile.addItem(name, i)
+        if 0 < select_idx < self.combo_profile.count():
+            self.combo_profile.setCurrentIndex(select_idx)
+        else:
+            self.combo_profile.setCurrentIndex(0)
+        self.combo_profile.blockSignals(False)
+
+    def _on_profile_selected(self, combo_idx: int):
+        prof_idx = self.combo_profile.itemData(combo_idx)
+        if prof_idx is None or not (0 <= prof_idx < len(self.profiles)):
+            return
+        prof = self.profiles[prof_idx]
+        self.input_lab_dir.setText(prof.get("lab_directory", ""))
+        self.input_report.setText(prof.get("report_file", ""))
+
+    def _save_current_profile(self):
+        lab_dir = self.input_lab_dir.text().strip()
+        rep = self.input_report.text().strip()
+        if not lab_dir and not rep:
+            return
+        default_name = Path(lab_dir).name if lab_dir else Path(rep).stem
+        name, ok = QtWidgets.QInputDialog.getText(
+            self,
+            "Зберегти профіль",
+            "Назва профілю (напр. ООП ЛР5):",
+            text=default_name,
+        )
+        if not ok:
+            return
+        self.profiles = upsert_lab_profile(self.profiles, lab_dir, rep, name=name)
+        self._refresh_profile_combo(select_idx=1)
+
+    def _delete_selected_profile(self):
+        prof_idx = self.combo_profile.currentData()
+        if prof_idx is None or not (0 <= prof_idx < len(self.profiles)):
+            return
+        self.profiles.pop(prof_idx)
+        self._refresh_profile_combo(select_idx=0)
+
+    def _browse_lab(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Оберіть папку з кодом лабораторної")
+        if d:
+            self.input_lab_dir.setText(d)
+
+    def _browse_report(self):
+        f, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Оберіть файл звіту", "", "Documents (*.md *.txt *.docx *.pdf)"
+        )
+        if f:
+            self.input_report.setText(f)
+
+    def _handle_reset_stats(self):
+        if self.on_reset_stats:
+            self.on_reset_stats()
+        self.btn_reset_stats.setText("Скинуто ✓")
+
+    def get_values(self) -> dict:
+        lab_dir = self.input_lab_dir.text().strip()
+        rep = self.input_report.text().strip()
+        updated_profiles = upsert_lab_profile(self.profiles, lab_dir, rep)
+        return {
+            "gemini_api_key": self.input_key.text().strip(),
+            "gemini_model": self.combo_model.currentData(),
+            "live_model": self.combo_live_model.currentData(),
+            "lab_directory": lab_dir,
+            "report_file": rep,
+            "vad_silence_threshold": self.input_threshold.value(),
+            "auto_rank_models": self.check_auto_rank.isChecked(),
+            "lab_profiles": updated_profiles,
+        }

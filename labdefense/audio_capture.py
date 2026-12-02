@@ -1,0 +1,405 @@
+import io
+import wave
+import time
+import threading
+from collections import deque
+import numpy as np
+from typing import Any, Callable, Optional, List, Tuple
+
+try:
+    import pyaudiowpatch as pyaudio
+    PYAUDIO_AVAILABLE = True
+except ImportError as e:
+    pyaudio = None
+    PYAUDIO_AVAILABLE = False
+    print(f"[AudioCapture] pyaudiowpatch not available ({e}). Audio capture disabled.")
+
+def compute_adaptive_silence_duration(base_duration: float, speech_elapsed: float) -> float:
+    """Extends silence threshold for longer utterances so mid-sentence pauses don't clip questions."""
+    if speech_elapsed <= 3.0:
+        return base_duration
+    extra = 0.15 * ((speech_elapsed - 3.0) / 4.0)
+    return max(base_duration, min(1.0, base_duration + extra))
+
+
+def select_active_chunk(
+    audio_source: str,
+    readings: dict[str, tuple[np.ndarray, float]],
+    has_loopback: bool,
+    fallback_chunk: np.ndarray,
+) -> tuple[np.ndarray, float, str]:
+    """Selects audio stream chunk and source tag; in 'both' mode prioritizes loopback over mic."""
+    lb_chunk, lb_rms = readings.get("loopback", (fallback_chunk, 0.0))
+    mic_chunk, mic_rms = readings.get("mic", (fallback_chunk, 0.0))
+
+    if audio_source == "loopback":
+        return (lb_chunk, lb_rms, "loopback") if len(lb_chunk) > 0 else (fallback_chunk, 0.0, "loopback")
+    if audio_source == "mic":
+        return (mic_chunk, mic_rms, "mic") if len(mic_chunk) > 0 else (fallback_chunk, 0.0, "mic")
+
+    # In 'both' mode: use loopback (teacher's voice) whenever available so user's own mic isn't captured
+    if has_loopback:
+        return (lb_chunk, lb_rms, "loopback") if len(lb_chunk) > 0 else (fallback_chunk, 0.0, "loopback")
+    return (mic_chunk, mic_rms, "mic") if len(mic_chunk) > 0 else (fallback_chunk, 0.0, "mic")
+
+
+class AudioCapture:
+    def __init__(
+        self,
+        silence_threshold: float = 90.0,
+        silence_duration: float = 0.75,
+        min_speech_duration: float = 0.35,
+        max_speech_duration: float = 28.0,
+        target_sample_rate: int = 16000,
+        audio_source: str = "both",  # "both", "loopback", "mic"
+        on_speech_detected: Optional[Callable[[], None]] = None,
+        on_speech_cancelled: Optional[Callable[[], None]] = None,
+        on_question_ready: Optional[Callable[[bytes], None]] = None,
+        on_level_update: Optional[Callable[[float], None]] = None,
+        on_pcm_chunk: Optional[Callable[[bytes, float, bool], None]] = None,
+        on_utterance_pause: Optional[Callable[[], None]] = None,
+    ):
+        self.silence_threshold = silence_threshold
+        self.silence_duration = silence_duration
+        self.min_speech_duration = min_speech_duration
+        self.max_speech_duration = max_speech_duration
+        self.target_sample_rate = target_sample_rate
+        self.audio_source = audio_source
+
+        self.on_speech_detected = on_speech_detected
+        self.on_speech_cancelled = on_speech_cancelled
+        self.on_question_ready = on_question_ready
+        self.on_level_update = on_level_update
+        self.on_pcm_chunk = on_pcm_chunk
+        self.on_utterance_pause = on_utterance_pause
+
+        self.is_running = False
+        self.is_paused = False
+        self._force_flush = False
+        self._live_streaming = False
+        self.last_segment_source = ""
+        self._thread: Optional[threading.Thread] = None
+
+    def set_audio_source(self, source: str):
+        """Switch between 'both', 'loopback', and 'mic' dynamically."""
+        self.audio_source = source
+
+    def set_live_streaming(self, enabled: bool):
+        """Toggles continuous PCM chunk streaming + Hybrid VAD pause callbacks."""
+        self._live_streaming = bool(enabled)
+
+    def start(self):
+        if not PYAUDIO_AVAILABLE:
+            print("[AudioCapture] Audio capture skipped because pyaudiowpatch is unavailable.")
+            self.is_running = False
+            return
+        if self.is_running:
+            return
+        self.is_running = True
+        self.is_paused = False
+        self._thread = threading.Thread(target=self._capture_loop, daemon=True)
+        self._thread.start()
+
+    def pause(self):
+        self.is_paused = True
+
+    def resume(self):
+        self.is_paused = False
+
+    def force_flush(self):
+        """Immediately finishes current speech buffer and sends it to AI."""
+        self._force_flush = True
+
+    def stop(self):
+        self.is_running = False
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+
+    def _open_streams(self, p: Any) -> List[Tuple[str, object, int, int]]:
+        """Opens both Loopback (system audio) and Microphone streams safely."""
+        streams = []
+
+        # 1. Open Default WASAPI Loopback (Speakers/Headphones)
+        try:
+            lb_dev = p.get_default_wasapi_loopback()
+            lb_rate = int(lb_dev["defaultSampleRate"])
+            lb_ch = int(lb_dev["maxInputChannels"])
+            lb_stream = p.open(
+                format=pyaudio.paInt16,
+                channels=lb_ch,
+                rate=lb_rate,
+                input=True,
+                input_device_index=lb_dev["index"],
+                frames_per_buffer=1024,
+            )
+            streams.append(("loopback", lb_stream, lb_rate, lb_ch))
+            print(f"[AudioCapture] Loopback ready: {lb_dev['name']} ({lb_rate} Hz, {lb_ch} ch)")
+        except Exception as e:
+            print(f"[AudioCapture] Could not open WASAPI loopback: {e}")
+
+        # 2. Open Default Microphone Input
+        try:
+            mic_dev = p.get_default_input_device_info()
+            mic_rate = int(mic_dev["defaultSampleRate"])
+            mic_ch = max(1, min(2, int(mic_dev["maxInputChannels"])))
+            mic_stream = p.open(
+                format=pyaudio.paInt16,
+                channels=mic_ch,
+                rate=mic_rate,
+                input=True,
+                input_device_index=mic_dev["index"],
+                frames_per_buffer=1024,
+            )
+            streams.append(("mic", mic_stream, mic_rate, mic_ch))
+            print(f"[AudioCapture] Microphone ready: {mic_dev['name']} ({mic_rate} Hz, {mic_ch} ch)")
+        except Exception as e:
+            print(f"[AudioCapture] Could not open Microphone: {e}")
+
+        return streams
+
+    def _read_stream_16k(self, stream, orig_rate: int, channels: int) -> Tuple[np.ndarray, float]:
+        """Reads all currently available frames from a stream without blocking and resamples to 16kHz mono."""
+        try:
+            avail = stream.get_read_available()
+            if avail <= 0:
+                return np.zeros(0, dtype=np.int16), 0.0
+            # Cap single read to 0.25s to avoid huge bursts
+            to_read = min(avail, orig_rate // 4)
+            raw_data = stream.read(to_read, exception_on_overflow=False)
+            audio_data = np.frombuffer(raw_data, dtype=np.int16)
+            if len(audio_data) == 0:
+                return np.zeros(0, dtype=np.int16), 0.0
+
+            if channels > 1:
+                # Truncate to exact multiple of channels
+                valid_len = (len(audio_data) // channels) * channels
+                audio_data = audio_data[:valid_len].reshape(-1, channels).mean(axis=1).astype(np.int16)
+
+            rms = float(np.sqrt(np.mean(audio_data.astype(float) ** 2)))
+
+            # Resample to target_sample_rate (16000 Hz)
+            if orig_rate != self.target_sample_rate and len(audio_data) > 1:
+                num_samples = max(1, int(len(audio_data) * float(self.target_sample_rate) / orig_rate))
+                audio_16k = np.interp(
+                    np.linspace(0, len(audio_data), num_samples, endpoint=False),
+                    np.arange(len(audio_data)),
+                    audio_data
+                ).astype(np.int16)
+            else:
+                audio_16k = audio_data
+
+            return audio_16k, rms
+        except Exception:
+            return np.zeros(0, dtype=np.int16), 0.0
+
+    def _capture_loop(self):
+        if not PYAUDIO_AVAILABLE or pyaudio is None:
+            self.is_running = False
+            return
+        try:
+            p = pyaudio.PyAudio()
+        except Exception as e:
+            print(f"[AudioCapture] Could not initialize PyAudio: {e}")
+            self.is_running = False
+            return
+
+        streams = self._open_streams(p)
+        if not streams:
+            print("[AudioCapture] No audio streams available! Text and screenshot modes remain active.")
+            p.terminate()
+            self.is_running = False
+            return
+
+        # Pre-roll buffer (~0.51 seconds before speech starts so first word isn't clipped)
+        preroll_frames = deque(maxlen=17)
+        silent_30ms = np.zeros(int(self.target_sample_rate * 0.03), dtype=np.int16)
+        has_loopback = any(kind == "loopback" for kind, _, _, _ in streams)
+        post_roll_keep_frames = 5  # ~0.15s trailing buffer
+
+        speaking = False
+        speech_frames = []
+        silence_start_time = None
+        silence_frame_count = 0
+        speech_start_time = None
+        active_source_tag = ""
+        peak_rms = 0.0
+        noise_floor = 35.0
+
+        while self.is_running:
+            time.sleep(0.03)  # 30ms tick (~33 FPS)
+
+            if self.is_paused:
+                # Drain streams while paused so old audio doesn't pile up
+                for _, st, r, c in streams:
+                    self._read_stream_16k(st, r, c)
+                if speaking:
+                    speaking = False
+                    speech_frames = []
+                    silence_start_time = None
+                    silence_frame_count = 0
+                    speech_start_time = None
+                if self.on_level_update:
+                    self.on_level_update(0.0)
+                continue
+
+            readings: dict[str, tuple[np.ndarray, float]] = {}
+            for kind, st, rate, ch in streams:
+                readings[kind] = self._read_stream_16k(st, rate, ch)
+
+            best_chunk, best_rms, chunk_source = select_active_chunk(
+                self.audio_source, readings, has_loopback, silent_30ms
+            )
+
+            if self.on_level_update:
+                self.on_level_update(best_rms)
+
+            if self._live_streaming and self.on_pcm_chunk and len(best_chunk) > 0:
+                self.on_pcm_chunk(best_chunk.tobytes(), best_rms, speaking)
+
+            now = time.time()
+
+            # Check if user pressed "Force Answer"
+            if self._force_flush:
+                self._force_flush = False
+                if self._live_streaming:
+                    if self.on_utterance_pause:
+                        self.on_utterance_pause()
+                    speaking = False
+                    speech_frames = []
+                    silence_start_time = None
+                    silence_frame_count = 0
+                    speech_start_time = None
+                    peak_rms = 0.0
+                    continue
+                if speech_frames:
+                    self.last_segment_source = active_source_tag or chunk_source
+                    full_signal = np.concatenate(speech_frames)
+                    wav_bytes = self._encode_to_wav(full_signal)
+                    if self.on_question_ready:
+                        self.on_question_ready(wav_bytes)
+                    speaking = False
+                    speech_frames = []
+                    silence_start_time = None
+                    silence_frame_count = 0
+                    speech_start_time = None
+                    peak_rms = 0.0
+                    continue
+
+            # Adaptive thresholds:
+            # Start speech when RMS exceeds user threshold AND is clearly above background noise floor
+            start_threshold = max(self.silence_threshold, noise_floor * 1.8)
+            # Stop speech when RMS drops below user threshold OR drops below 25% of speaker's peak volume
+            stop_threshold = max(self.silence_threshold * 0.85, noise_floor * 1.35, min(peak_rms * 0.22, 350.0))
+
+            if not speaking:
+                if best_rms > start_threshold:
+                    speaking = True
+                    speech_start_time = now
+                    silence_start_time = None
+                    silence_frame_count = 0
+                    active_source_tag = chunk_source
+                    peak_rms = best_rms
+                    speech_frames = list(preroll_frames)
+                    speech_frames.append(best_chunk)
+                    if self.on_speech_detected:
+                        self.on_speech_detected()
+                else:
+                    # Update background noise floor smoothly during silence
+                    if best_rms > 0.1:
+                        noise_floor = 0.95 * noise_floor + 0.05 * min(best_rms, 250.0)
+                    preroll_frames.append(best_chunk)
+            else:
+                # Currently speaking
+                speech_frames.append(best_chunk)
+                if best_rms > peak_rms:
+                    peak_rms = best_rms
+
+                if best_rms > stop_threshold:
+                    silence_start_time = None
+                    silence_frame_count = 0
+                else:
+                    silence_frame_count += 1
+                    if silence_start_time is None:
+                        silence_start_time = now
+                    else:
+                        adaptive_silence = compute_adaptive_silence_duration(
+                            self.silence_duration,
+                            now - speech_start_time,
+                        )
+                        if now - silence_start_time >= adaptive_silence:
+                            if self._live_streaming:
+                                if self.on_utterance_pause:
+                                    self.on_utterance_pause()
+                                speaking = False
+                                speech_frames = []
+                                silence_start_time = None
+                                silence_frame_count = 0
+                                speech_start_time = None
+                                peak_rms = 0.0
+                                continue
+                            # End of utterance detected; keep up to ~0.15s post-roll
+                            speech_only_duration = (now - speech_start_time) - adaptive_silence
+                            if speech_only_duration >= self.min_speech_duration:
+                                trim = max(0, silence_frame_count - post_roll_keep_frames)
+                                frames_to_send = speech_frames[:-trim] if trim > 0 else speech_frames
+                                if frames_to_send:
+                                    self.last_segment_source = active_source_tag or chunk_source
+                                    full_signal = np.concatenate(frames_to_send)
+                                    wav_bytes = self._encode_to_wav(full_signal)
+                                    if self.on_question_ready:
+                                        self.on_question_ready(wav_bytes)
+                            else:
+                                if self.on_speech_cancelled:
+                                    self.on_speech_cancelled()
+
+                            speaking = False
+                            speech_frames = []
+                            silence_start_time = None
+                            silence_frame_count = 0
+                            speech_start_time = None
+                            peak_rms = 0.0
+                            continue
+
+                # Cap maximum continuous speech so it doesn't grow forever
+                if now - speech_start_time >= self.max_speech_duration:
+                    if self._live_streaming:
+                        if self.on_utterance_pause:
+                            self.on_utterance_pause()
+                        speaking = False
+                        speech_frames = []
+                        silence_start_time = None
+                        silence_frame_count = 0
+                        speech_start_time = None
+                        peak_rms = 0.0
+                        continue
+                    self.last_segment_source = active_source_tag or chunk_source
+                    full_signal = np.concatenate(speech_frames)
+                    wav_bytes = self._encode_to_wav(full_signal)
+                    if self.on_question_ready:
+                        self.on_question_ready(wav_bytes)
+                    speaking = False
+                    speech_frames = []
+                    silence_start_time = None
+                    silence_frame_count = 0
+                    speech_start_time = None
+                    peak_rms = 0.0
+
+        for _, st, _, _ in streams:
+            try:
+                st.stop_stream()
+                st.close()
+            except Exception:
+                pass
+        p.terminate()
+        print("[AudioCapture] Stopped successfully.")
+
+    def _encode_to_wav(self, audio_16k_mono: np.ndarray) -> bytes:
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)  # 16-bit
+            wf.setframerate(self.target_sample_rate)
+            wf.writeframes(audio_16k_mono.tobytes())
+
+        buf.seek(0)
+        return buf.read()
