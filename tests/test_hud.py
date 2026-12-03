@@ -71,7 +71,7 @@ def test_hud_two_tier_rendering_and_copy(monkeypatch):
 def test_settings_dialog_profiles_and_auto_rank():
     _get_app()
     cfg = load_config()
-    cfg["gemini_model"] = "gemini-4-argon"
+    cfg["gemini_model"] = "gemini-3.8-flash"
     cfg["auto_rank_models"] = False
     cfg["lab_profiles"] = [{"name": "TestLab", "lab_directory": "C:/Lab1", "report_file": "C:/Lab1/rep.docx"}]
 
@@ -85,6 +85,6 @@ def test_settings_dialog_profiles_and_auto_rank():
     dlg.btn_reset_stats.click()
     assert reset_called == [True]
     vals = dlg.get_values()
-    assert vals["gemini_model"] == "gemini-4-argon"
+    assert vals["gemini_model"] == "gemini-3.8-flash"
     assert vals["auto_rank_models"] is False
     dlg.close()

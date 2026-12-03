@@ -28,7 +28,7 @@ def select_active_chunk(
     has_loopback: bool,
     fallback_chunk: np.ndarray,
 ) -> tuple[np.ndarray, float, str]:
-    """Selects audio stream chunk and source tag; in 'both' mode prioritizes loopback over mic."""
+    """Selects audio stream chunk and source tag; in 'both' mode picks the louder of loopback and mic."""
     lb_chunk, lb_rms = readings.get("loopback", (fallback_chunk, 0.0))
     mic_chunk, mic_rms = readings.get("mic", (fallback_chunk, 0.0))
 
@@ -37,10 +37,17 @@ def select_active_chunk(
     if audio_source == "mic":
         return (mic_chunk, mic_rms, "mic") if len(mic_chunk) > 0 else (fallback_chunk, 0.0, "mic")
 
-    # In 'both' mode: use loopback (teacher's voice) whenever available so user's own mic isn't captured
-    if has_loopback:
-        return (lb_chunk, lb_rms, "loopback") if len(lb_chunk) > 0 else (fallback_chunk, 0.0, "loopback")
-    return (mic_chunk, mic_rms, "mic") if len(mic_chunk) > 0 else (fallback_chunk, 0.0, "mic")
+    has_lb_samples = len(lb_chunk) > 0
+    has_mic_samples = len(mic_chunk) > 0
+    if has_lb_samples and has_mic_samples:
+        if lb_rms >= mic_rms:
+            return lb_chunk, lb_rms, "loopback"
+        return mic_chunk, mic_rms, "mic"
+    if has_lb_samples:
+        return lb_chunk, lb_rms, "loopback"
+    if has_mic_samples:
+        return mic_chunk, mic_rms, "mic"
+    return fallback_chunk, 0.0, "both"
 
 
 class AudioCapture:

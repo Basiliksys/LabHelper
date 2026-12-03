@@ -617,6 +617,8 @@ class StealthHUD(QtWidgets.QWidget):
     def update_live_transcript(self, text: str):
         cleaned = (text or "").strip()
         if cleaned:
+            if len(cleaned) > 220:
+                cleaned = "…" + cleaned[-219:].lstrip()
             self.live_caption_label.setText(f"⚡ Live: {cleaned}")
             self.live_caption_label.setVisible(True)
         else:
@@ -871,6 +873,7 @@ class StealthHUD(QtWidgets.QWidget):
         cleaned = markdown_text.strip()
         if cleaned in ("[SKIP]", "[CANCELLED]"):
             self.text_display.setHtml(self._completed_html)
+            self.update_live_transcript("")
             if self.is_listening:
                 self.update_status("Слухаю", "#00e676")
             return

@@ -32,15 +32,15 @@ def test_429_switches_immediately_without_retries():
     a = make_assistant(
         "gemini-3.5-flash-lite",
         lambda m, cfg, calls: (_ for _ in ()).throw(RuntimeError("429 RESOURCE_EXHAUSTED quota exceeded"))
-        if m in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        if m in ("gemini-3.5-flash-lite", "gemini-3.6-flash")
         else iter([FakeChunk("OK from " + m)]),
     )
     res = a.ask_question("Тест 429")
-    assert res == "OK from gemini-3.6-flash"
+    assert res == "OK from gemini-3.5-flash"
     assert [m for m, _ in a.client.models.calls] == [
         "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
         "gemini-3.6-flash",
+        "gemini-3.5-flash",
     ]
 
 
@@ -128,3 +128,27 @@ def test_401_fails_immediately():
     res = a.ask_question("Тест 401")
     assert "Недійсний Gemini API Key" in res
     assert len(a.client.models.calls) == 1
+
+
+def test_long_cooldown_on_404_and_free_tier_zero_quota():
+    a = make_assistant(
+        "gemini-3.5-flash-lite",
+        lambda m, cfg, calls: iter([FakeChunk("OK")]),
+    )
+    a.router._mark_model_cooldown(
+        "gemini-4-carbon",
+        "switch_model",
+        "429 RESOURCE_EXHAUSTED limit: 0 free_tier retryDelay: '60725s'",
+    )
+    remaining_429 = a._model_cooldowns["gemini-4-carbon"] - time.monotonic()
+    assert remaining_429 >= 50000.0
+    assert "gemini-4-carbon" not in [m for m, _ in a._get_fallback_chain()]
+
+    a.router._mark_model_cooldown(
+        "gemini-4-argon",
+        "switch_model",
+        "404 NOT_FOUND no longer available to new users",
+    )
+    remaining_404 = a._model_cooldowns["gemini-4-argon"] - time.monotonic()
+    assert remaining_404 >= 80000.0
+    assert "gemini-4-argon" not in [m for m, _ in a._get_fallback_chain()]

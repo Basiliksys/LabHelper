@@ -25,11 +25,11 @@ KEYRING_USERNAME = "gemini_api_key"
 SUPPORTED_MODELS = {
     "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (найшвидша, мінімальна затримка)",
     "gemini-3.6-flash": "Gemini 3.6 Flash (швидка, збалансована)",
+    "gemini-3.5-flash": "Gemini 3.5 Flash (швидка, стабільний резерв)",
     "gemini-3.8-flash": "Gemini 3.8 Flash (просунута Flash)",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen (швидка мультимодальна Gemini 4)",
     "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite (швидкий резерв)",
-    "gemini-4-argon": "Gemini 4 Argon (потужний reasoning Gemini 4)",
-    "gemini-4-carbon": "Gemini 4 Carbon (максимальний reasoning Gemini 4)",
+    "gemini-4-carbon": "Gemini 4 Carbon (максимальний reasoning, Paid Tier)",
 }
 
 LIVE_MODELS = {
@@ -45,8 +45,8 @@ DEPRECATED_MODEL_MAP = {
     "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
     "gemini-2.5-flash": "gemini-4-hydrogen",
     "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
-    "gemini-2.5-pro": "gemini-4-argon",
-    "gemini-3.5-flash": "gemini-3.6-flash",
+    "gemini-2.5-pro": "gemini-4-carbon",
+    "gemini-4-argon": "gemini-4-carbon",
 }
 
 

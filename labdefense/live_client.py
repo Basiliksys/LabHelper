@@ -26,7 +26,7 @@ def build_live_connect_config(
     if is_transcribe_model(model_name):
         return types.LiveConnectConfig(
             response_modalities=["TEXT"],
-            input_audio_transcription=types.AudioTranscriptionConfig(mode="smart"),
+            input_audio_transcription=types.AudioTranscriptionConfig(mode="verbatim"),
             session_resumption=resumption,
         )
 
@@ -351,14 +351,24 @@ class LiveSessionManager:
         pending_final_parts: list[str] = []
         current_interim = ""
         current_output = ""
+        last_flushed_text = ""
         debounce_task: Optional[asyncio.Task] = None
         stop_session = asyncio.Event()
 
+        def _strip_already_flushed(text: str) -> str:
+            cleaned = (text or "").strip()
+            if last_flushed_text and cleaned.startswith(last_flushed_text):
+                return cleaned[len(last_flushed_text):].lstrip(" .,!?:;\n")
+            return cleaned
+
         def _flush_transcribe():
-            nonlocal current_interim
-            full_text = " ".join(p.strip() for p in pending_final_parts if p and p.strip()).strip()
+            nonlocal current_interim, last_flushed_text
+            raw_text = " ".join(p.strip() for p in pending_final_parts if p and p.strip()).strip()
+            full_text = _strip_already_flushed(raw_text)
             pending_final_parts.clear()
             current_interim = ""
+            if raw_text:
+                last_flushed_text = raw_text
             if full_text and self.on_final_transcript:
                 self.on_final_transcript(full_text)
 
@@ -401,18 +411,21 @@ class LiveSessionManager:
 
                 if transcribe_only:
                     if ev.interim_input_text:
-                        current_interim = ev.interim_input_text.strip()
+                        current_interim = _strip_already_flushed(ev.interim_input_text)
                         preview = " ".join(pending_final_parts + ([current_interim] if current_interim else [])).strip()
                         if preview and self.on_interim_transcript:
                             self.on_interim_transcript(preview)
 
                     if ev.final_input_text:
-                        pending_final_parts.append(ev.final_input_text.strip())
+                        final_piece = _strip_already_flushed(ev.final_input_text)
+                        if final_piece:
+                            pending_final_parts.append(final_piece)
                         current_interim = ""
                         preview = " ".join(pending_final_parts).strip()
                         if preview and self.on_interim_transcript:
                             self.on_interim_transcript(preview)
-                        _schedule_debounce()
+                        if pending_final_parts:
+                            _schedule_debounce()
 
                     if ev.turn_complete and pending_final_parts:
                         if debounce_task and not debounce_task.done():

@@ -31,7 +31,7 @@ def test_live_models_and_build_connect_config():
         resume_handle="handle-123",
     )
     assert cfg_transcribe.response_modalities == ["TEXT"]
-    assert str(cfg_transcribe.input_audio_transcription.mode).upper().endswith("SMART")
+    assert str(cfg_transcribe.input_audio_transcription.mode).upper().endswith("VERBATIM")
     assert cfg_transcribe.session_resumption.handle == "handle-123"
 
     cfg_direct = build_live_connect_config(
@@ -240,6 +240,14 @@ def test_audio_capture_and_hud_live_ui_integration():
 
     hud.update_live_transcript("Яка складність алгоритму?")
     assert hud.live_caption_label.text() == "⚡ Live: Яка складність алгоритму?"
+
+    hud.update_live_transcript("А" * 300)
+    assert len(hud.live_caption_label.text()) <= 230
+    assert "…" in hud.live_caption_label.text()
+
+    hud.display_answer("[CANCELLED]")
+    assert hud.live_caption_label.text() == ""
+    assert hud.live_caption_label.isVisible() is False
 
     hud.btn_live.click()
     assert hud.live_enabled is True

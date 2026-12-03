@@ -1,3 +1,4 @@
+import re
 import time
 import threading
 from typing import Optional, Callable
@@ -11,20 +12,20 @@ from labdefense.config import normalize_model_name
 MODEL_CONFIGS: dict[str, Optional[str]] = {
     "gemini-3.5-flash-lite": "minimal",
     "gemini-3.6-flash": "minimal",
+    "gemini-3.5-flash": None,
     "gemini-3.8-flash": "low",
     "gemini-4-hydrogen": "low",
     "gemini-3.1-flash-lite": "minimal",
-    "gemini-4-argon": "low",
     "gemini-4-carbon": "low",
 }
 
 DEFAULT_FALLBACK_ORDER: list[str] = [
     "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
     "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
-    "gemini-4-argon",
     "gemini-4-carbon",
 ]
 
@@ -49,6 +50,7 @@ class ModelRouter:
         self.last_used_model: Optional[str] = None
         self.client: Optional[genai.Client] = None
         self._model_cooldowns: dict[str, float] = {}
+        self._disabled_models: set[str] = set()
         self.hedge_delay_sec: Optional[float] = None
         self.auto_rank_models = bool(auto_rank_models)
         self.stats = stats
@@ -86,6 +88,8 @@ class ModelRouter:
         cleaned = new_key.strip() if new_key else ""
         if cleaned != self.api_key:
             self.api_key = cleaned
+            self._disabled_models.clear()
+            self._model_cooldowns.clear()
             self._reset_client()
 
     def update_model(self, new_model: str):
@@ -100,7 +104,23 @@ class ModelRouter:
             return False
         return True
 
-    def _mark_model_cooldown(self, model: str, err_kind: str):
+    def _mark_model_cooldown(self, model: str, err_kind: str, err_str: str = ""):
+        low = (err_str or "").lower()
+        if err_kind == "switch_model":
+            if any(tok in low for tok in ("404", "not_found", "not found", "no longer available")):
+                self._disabled_models.add(model)
+                self._model_cooldowns[model] = time.monotonic() + 86400.0
+                return
+            if "limit: 0" in low or "retrydelay" in low or "free_tier" in low:
+                if "limit: 0" in low:
+                    self._disabled_models.add(model)
+                delay = 3600.0
+                m = re.search(r"retrydelay['\":\s]+(\d+)s", low)
+                if m:
+                    delay = max(3600.0, min(86400.0, float(m.group(1))))
+                self._model_cooldowns[model] = time.monotonic() + delay
+                return
+
         durations = {
             "overload": 90.0,
             "switch_model": 120.0,
@@ -113,6 +133,9 @@ class ModelRouter:
         """Returns ordered (model_id, thinking_level) prioritizing healthy non-cooldown models."""
         primary = normalize_model_name(self.model_name)
         ordered_ids: list[str] = [primary] + [m for m in DEFAULT_FALLBACK_ORDER if m != primary]
+        active_ids = [m for m in ordered_ids if m not in self._disabled_models]
+        if active_ids:
+            ordered_ids = active_ids
         healthy_ids = [m for m in ordered_ids if not self._is_in_cooldown(m)]
         cooled_ids = [m for m in ordered_ids if self._is_in_cooldown(m)]
 
@@ -200,7 +223,7 @@ class ModelRouter:
         base = 2.5 if (len(system_prompt) > 20000 or has_heavy_media) else 1.5
         if idx >= 1:
             base = min(base, 1.2)
-        if model in ("gemini-4-argon", "gemini-4-carbon"):
+        if model == "gemini-4-carbon":
             return max(base, 3.5)
         return base
 
@@ -293,7 +316,7 @@ class ModelRouter:
                     break
 
                 if err_kind in ("switch_model", "overload"):
-                    self._mark_model_cooldown(model, err_kind)
+                    self._mark_model_cooldown(model, err_kind, err_str)
                     if self.stats is not None:
                         self.stats.record_failure(model, err_kind)
                     break
@@ -438,6 +461,9 @@ class ModelRouter:
                         current_delay = self._compute_hedge_delay(
                             last_launch_model, contents, system_prompt, idx=next_to_launch - 1
                         )
+                        next_model = fallback_chain[next_to_launch][0]
+                        if not all_launched_failed and self._is_in_cooldown(next_model) and self.hedge_delay_sec is None:
+                            current_delay = max(current_delay, 5.0)
                         elapsed = time.monotonic() - last_launch_time
 
                         if all_launched_failed or elapsed >= current_delay:
