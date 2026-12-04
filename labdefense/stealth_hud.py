@@ -12,10 +12,28 @@ if _PROJECT_ROOT not in sys.path:
 
 from labdefense.config import SUPPORTED_MODELS, LIVE_MODELS, normalize_model_name, upsert_lab_profile
 from labdefense.answer_parser import parse_answer, verify_code_reference
+from labdefense.dropdown import Dropdown
 
 # Win32 Constants for stealth screen sharing
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011  # Windows 10 version 2004+
+
+
+CLOSE_BUTTON_STYLE = """
+    QPushButton {
+        background: rgba(255, 75, 75, 30);
+        border: 1px solid rgba(255, 75, 75, 60);
+        border-radius: 4px;
+        color: #ff9999;
+        font-size: 13px;
+        font-weight: bold;
+        padding: 1px 7px;
+    }
+    QPushButton:hover {
+        background: rgba(255, 75, 75, 80);
+        color: #ffffff;
+    }
+"""
 
 
 def apply_window_stealth(widget: QtWidgets.QWidget, enable: bool = True) -> bool:
@@ -232,21 +250,7 @@ class StealthHUD(QtWidgets.QWidget):
         self.btn_settings.clicked.connect(self._open_settings)
 
         self.btn_close = QtWidgets.QPushButton("×")
-        self.btn_close.setStyleSheet("""
-            QPushButton {
-                background: rgba(255, 75, 75, 30);
-                border: 1px solid rgba(255, 75, 75, 60);
-                border-radius: 4px;
-                color: #ff9999;
-                font-size: 13px;
-                font-weight: bold;
-                padding: 1px 7px;
-            }
-            QPushButton:hover {
-                background: rgba(255, 75, 75, 80);
-                color: #ffffff;
-            }
-        """)
+        self.btn_close.setStyleSheet(CLOSE_BUTTON_STYLE)
         self.btn_close.clicked.connect(self.close)
 
         header_row1.addWidget(self.indicator)
@@ -1062,11 +1066,12 @@ class SettingsDialog(QtWidgets.QDialog):
             dict(p) for p in (config.get("lab_profiles") or []) if isinstance(p, dict)
         ]
         self.setWindowTitle("Налаштування LabDefense")
-        self.setWindowFlags(self.windowFlags() | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
+        self.setWindowFlags(QtCore.Qt.Dialog | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
+        self.dragPosition = None
         self.resize(500, 590)
         self.setStyleSheet("""
             QDialog {
-                background-color: #1a1d24;
+                background-color: #14161c;
                 color: #e0e6ed;
             }
             QLabel {
@@ -1081,10 +1086,24 @@ class SettingsDialog(QtWidgets.QDialog):
                 padding: 6px;
                 font-size: 12px;
             }
-            QComboBox QAbstractItemView {
-                background-color: #252932;
-                color: white;
-                selection-background-color: #2563eb;
+            QListView#dropdownList {
+                background-color: #191e28;
+                color: #e0e6ed;
+                border: 1px solid #3d4452;
+                outline: none;
+                border-radius: 6px;
+                padding: 3px;
+            }
+            QListView#dropdownList::item {
+                padding: 6px;
+                min-height: 20px;
+            }
+            QListView#dropdownList::item:hover {
+                background: #232d3c;
+            }
+            QListView#dropdownList::item:selected {
+                color: #f1f5ff;
+                background: #253d5f;
             }
             QPushButton {
                 background: #2563eb;
@@ -1100,7 +1119,25 @@ class SettingsDialog(QtWidgets.QDialog):
         """)
 
         layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(9)
+
+        header = QtWidgets.QHBoxLayout()
+        indicator = QtWidgets.QLabel("●")
+        indicator.setStyleSheet("color: #00e676; font-size: 12px;")
+        title = QtWidgets.QLabel("LabDefense")
+        title.setStyleSheet("color: #e0e6ed; font-weight: bold; font-size: 12px;")
+        subtitle = QtWidgets.QLabel("Налаштування")
+        subtitle.setStyleSheet("color: #8da2b5; font-size: 11px;")
+        closeButton = QtWidgets.QPushButton("×")
+        closeButton.setStyleSheet(CLOSE_BUTTON_STYLE)
+        closeButton.clicked.connect(self.reject)
+        header.addWidget(indicator)
+        header.addWidget(title)
+        header.addWidget(subtitle)
+        header.addStretch()
+        header.addWidget(closeButton)
+        layout.addLayout(header)
 
         layout.addWidget(QtWidgets.QLabel("Gemini API Key:"))
         self.input_key = QtWidgets.QLineEdit(config.get("gemini_api_key", ""))
@@ -1108,7 +1145,7 @@ class SettingsDialog(QtWidgets.QDialog):
         layout.addWidget(self.input_key)
 
         layout.addWidget(QtWidgets.QLabel("Основна модель Gemini (при збої автоматично спрацює fallback):"))
-        self.combo_model = QtWidgets.QComboBox()
+        self.combo_model = Dropdown()
         current_model = normalize_model_name(config.get("gemini_model"))
         for model_id, description in SUPPORTED_MODELS.items():
             self.combo_model.addItem(f"{model_id} — {description}", model_id)
@@ -1120,7 +1157,7 @@ class SettingsDialog(QtWidgets.QDialog):
         layout.addWidget(self.combo_model)
 
         layout.addWidget(QtWidgets.QLabel("Live API модель (для режиму ⚡ Live):"))
-        self.combo_live_model = QtWidgets.QComboBox()
+        self.combo_live_model = Dropdown()
         current_live_model = (config.get("live_model") or "gemini-3.5-transcribe-live").strip()
         for model_id, description in LIVE_MODELS.items():
             self.combo_live_model.addItem(f"{model_id} — {description}", model_id)
@@ -1133,7 +1170,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         layout.addWidget(QtWidgets.QLabel("Профіль лабораторної (швидке перемикання між предметами):"))
         profile_layout = QtWidgets.QHBoxLayout()
-        self.combo_profile = QtWidgets.QComboBox()
+        self.combo_profile = Dropdown()
         self.combo_profile.currentIndexChanged.connect(self._on_profile_selected)
         btn_save_prof = QtWidgets.QPushButton("💾 Зберегти")
         btn_save_prof.setToolTip("Зберегти поточну папку та звіт як профіль")
@@ -1196,6 +1233,24 @@ class SettingsDialog(QtWidgets.QDialog):
         super().showEvent(event)
         if self.config.get("stealth_mode", True):
             apply_window_stealth(self, enable=True)
+
+    def mousePressEvent(self, event):
+        if event.button() == QtCore.Qt.LeftButton and event.pos().y() < 40:
+            self.dragPosition = event.globalPos() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.dragPosition is not None and event.buttons() & QtCore.Qt.LeftButton:
+            self.move(event.globalPos() - self.dragPosition)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self.dragPosition = None
+        super().mouseReleaseEvent(event)
 
     def _refresh_profile_combo(self, select_idx: int = 0):
         self.combo_profile.blockSignals(True)
