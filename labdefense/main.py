@@ -69,6 +69,8 @@ class LabDefenseApp:
             on_toggle_live=self._handle_toggle_live,
             on_force_answer=self._handle_force_answer,
             on_change_source=self._handle_change_source,
+            on_change_wait_mode=self._handle_change_wait_mode,
+            on_toggle_dictation=self._handle_toggle_dictation,
             on_clear_history=self._handle_clear_history,
             on_save_config=self._handle_save_config,
             on_reload_context=self._handle_reload_context,
@@ -81,8 +83,10 @@ class LabDefenseApp:
         self.audio = AudioCapture(
             silence_threshold=float(self.config.get("vad_silence_threshold", 90)),
             silence_duration=float(self.config.get("vad_silence_duration", 0.55)),
+            max_speech_duration=float(self.config.get("vad_max_speech_duration", 45.0)),
             target_sample_rate=int(self.config.get("sample_rate", 16000)),
             audio_source=self.config.get("audio_source", "both"),
+            wait_mode=self.config.get("vad_wait_mode", "fast"),
             on_speech_detected=self._on_speech_detected,
             on_speech_cancelled=self._on_speech_cancelled,
             on_question_ready=self._on_question_ready,
@@ -130,6 +134,7 @@ class LabDefenseApp:
             h_focus = self.config.get("hotkey_focus_input", "ctrl+shift+q")
             h_clip = self.config.get("hotkey_ask_clipboard", "ctrl+shift+v")
             h_screen = self.config.get("hotkey_ask_screen", "ctrl+shift+s")
+            h_dictate = self.config.get("hotkey_dictate", "ctrl+shift+d")
 
             keyboard.add_hotkey(h_toggle, self._hotkey_toggle_visibility)
             keyboard.add_hotkey(h_clear, self._hotkey_clear)
@@ -138,10 +143,11 @@ class LabDefenseApp:
             keyboard.add_hotkey(h_focus, self._hotkey_focus_input)
             keyboard.add_hotkey(h_clip, self._hotkey_ask_clipboard)
             keyboard.add_hotkey(h_screen, self._hotkey_ask_screen)
+            keyboard.add_hotkey(h_dictate, self._hotkey_toggle_dictation)
             print(
                 f"[Hotkeys] Registered: {h_toggle} (Show/Hide), {h_clear} (Clear), "
                 f"{h_listen} (Pause/Resume), {h_force} (Force Answer), "
-                f"{h_focus} (Focus Input), {h_clip} (Clipboard), {h_screen} (Screen)"
+                f"{h_focus} (Focus Input), {h_clip} (Clipboard), {h_screen} (Screen), {h_dictate} (Dictate)"
             )
         except Exception as e:
             print(f"[Hotkeys] Could not register global hotkeys: {e}")
@@ -164,11 +170,51 @@ class LabDefenseApp:
     def _hotkey_ask_screen(self):
         self.hud.signal_ask_screen.emit()
 
+    def _hotkey_toggle_dictation(self):
+        self.hud.signal_toggle_dictation.emit()
+
     def _handle_force_answer(self):
         self.audio.force_flush()
 
     def _handle_change_source(self, source: str):
         self.audio.set_audio_source(source)
+
+    def _handle_change_wait_mode(self, mode: str):
+        self.audio.set_wait_mode(mode)
+        self.config["vad_wait_mode"] = mode
+        save_config(self.config)
+
+    def _handle_toggle_dictation(self, enabled: bool):
+        if enabled:
+            self.audio.start_dictation()
+            self.hud.signal_status.emit("Диктування...", "#ef4444")
+            return
+        wav_bytes = self.audio.stop_dictation()
+        if not wav_bytes:
+            self._restore_listening_status()
+            return
+        self.hud.signal_status.emit("Транскрипція...", "#b388ff")
+        threading.Thread(
+            target=self._process_dictation_worker,
+            args=(wav_bytes,),
+            daemon=True,
+        ).start()
+
+    def _process_dictation_worker(self, wav_bytes: bytes):
+        try:
+            text = self.ai.transcribe_audio(wav_bytes)
+            if text:
+                self.hud.signal_dictation_text.emit(text)
+        except Exception as e:
+            print(f"[Dictation] Error: {e}")
+        finally:
+            self._restore_listening_status()
+
+    def _restore_listening_status(self):
+        if self.hud.is_listening:
+            self.hud.signal_status.emit("Слухаю", "#00e676")
+        else:
+            self.hud.signal_status.emit("Пауза", "#ffaa00")
 
     def _handle_change_mode(self, mode: str):
         self.ai.set_mode(mode)
@@ -398,6 +444,8 @@ class LabDefenseApp:
         self.ai.set_mode(new_config.get("assistant_mode", "defense"))
         self.ai.set_auto_rank_models(bool(new_config.get("auto_rank_models", True)))
         self.audio.silence_threshold = float(new_config.get("vad_silence_threshold", 90))
+        self.audio.silence_duration = float(new_config.get("vad_silence_duration", 0.55))
+        self.audio.max_speech_duration = float(new_config.get("vad_max_speech_duration", 45.0))
         self.live_client.update_settings(
             api_key=new_config.get("gemini_api_key", ""),
             model_name=new_config.get("live_model", "gemini-3.5-transcribe-live"),

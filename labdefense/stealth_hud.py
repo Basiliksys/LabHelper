@@ -75,6 +75,8 @@ class StealthHUD(QtWidgets.QWidget):
     signal_ask_screen = QtCore.pyqtSignal()
     signal_model_used = QtCore.pyqtSignal(str)
     signal_live_transcript = QtCore.pyqtSignal(str)
+    signal_dictation_text = QtCore.pyqtSignal(str)
+    signal_toggle_dictation = QtCore.pyqtSignal()
 
     def __init__(
         self,
@@ -89,6 +91,8 @@ class StealthHUD(QtWidgets.QWidget):
         on_toggle_live: Optional[Callable[[bool], None]] = None,
         on_force_answer: Optional[Callable[[], None]] = None,
         on_change_source: Optional[Callable[[str], None]] = None,
+        on_change_wait_mode: Optional[Callable[[str], None]] = None,
+        on_toggle_dictation: Optional[Callable[[bool], None]] = None,
         on_clear_history: Optional[Callable[[], None]] = None,
         on_save_config: Optional[Callable[[dict], None]] = None,
         on_reload_context: Optional[Callable[[], str]] = None,
@@ -107,6 +111,8 @@ class StealthHUD(QtWidgets.QWidget):
         self.on_toggle_live = on_toggle_live
         self.on_force_answer = on_force_answer
         self.on_change_source = on_change_source
+        self.on_change_wait_mode = on_change_wait_mode
+        self.on_toggle_dictation = on_toggle_dictation
         self.on_clear_history = on_clear_history
         self.on_save_config = on_save_config
         self.on_reload_context = on_reload_context
@@ -114,8 +120,14 @@ class StealthHUD(QtWidgets.QWidget):
         self.on_close_app = on_close_app
 
         self.stealth_enabled = bool(self.config.get("stealth_mode", True))
+        self.always_on_top = bool(self.config.get("always_on_top", True))
+        self.is_collapsed = False
+        self._expanded_height: Optional[int] = None
         self.live_enabled = bool(self.config.get("live_mode_enabled", False))
         self.audio_source = self.config.get("audio_source", "both")
+        raw_wait_mode = self.config.get("vad_wait_mode", "fast")
+        self.wait_mode = raw_wait_mode if raw_wait_mode in ("fast", "long", "manual") else "fast"
+        self.is_dictating = False
         self.assistant_mode = (
             self.config.get("assistant_mode", "defense")
             if self.config.get("assistant_mode") in ("defense", "dub", "chat")
@@ -141,12 +153,14 @@ class StealthHUD(QtWidgets.QWidget):
         self._init_ui()
         self._connect_signals()
 
+    def _build_window_flags(self):
+        flags = QtCore.Qt.FramelessWindowHint | QtCore.Qt.Tool
+        if self.always_on_top:
+            flags |= QtCore.Qt.WindowStaysOnTopHint
+        return flags
+
     def _init_ui(self):
-        self.setWindowFlags(
-            QtCore.Qt.WindowStaysOnTopHint |
-            QtCore.Qt.FramelessWindowHint |
-            QtCore.Qt.Tool
-        )
+        self.setWindowFlags(self._build_window_flags())
         self.setMinimumSize(440, 380)
         self.setWindowOpacity(self.config.get("hud_opacity", 0.92))
         self.resize(self.config.get("hud_width", 540), self.config.get("hud_height", 560))
@@ -249,6 +263,22 @@ class StealthHUD(QtWidgets.QWidget):
         self.btn_settings.setStyleSheet(btn_style)
         self.btn_settings.clicked.connect(self._open_settings)
 
+        self.btn_wait_mode = QtWidgets.QPushButton()
+        self.btn_wait_mode.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_wait_mode.clicked.connect(self._cycle_wait_mode)
+        self._update_wait_mode_button_ui()
+
+        self.btn_pin = QtWidgets.QPushButton("📌")
+        self.btn_pin.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_pin.clicked.connect(self._toggle_always_on_top)
+        self._update_pin_button_ui()
+
+        self.btn_collapse = QtWidgets.QPushButton("—")
+        self.btn_collapse.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_collapse.setToolTip("Згорнути в компактну смужку")
+        self.btn_collapse.setStyleSheet(btn_style)
+        self.btn_collapse.clicked.connect(self._toggle_collapsed)
+
         self.btn_close = QtWidgets.QPushButton("×")
         self.btn_close.setStyleSheet(CLOSE_BUTTON_STYLE)
         self.btn_close.clicked.connect(self.close)
@@ -259,11 +289,14 @@ class StealthHUD(QtWidgets.QWidget):
         header_row1.addStretch()
         header_row1.addWidget(self.btn_live)
         header_row1.addWidget(self.stealth_badge)
+        header_row1.addWidget(self.btn_pin)
+        header_row1.addWidget(self.btn_collapse)
         header_row1.addWidget(self.btn_close)
 
         header_row2 = QtWidgets.QHBoxLayout()
         header_row2.setSpacing(5)
         header_row2.addWidget(self.btn_source)
+        header_row2.addWidget(self.btn_wait_mode)
         header_row2.addWidget(self.btn_force)
         header_row2.addWidget(self.btn_listen)
         header_row2.addWidget(self.btn_clear)
@@ -273,7 +306,12 @@ class StealthHUD(QtWidgets.QWidget):
         header_row2.addWidget(self.btn_settings)
 
         container_layout.addLayout(header_row1)
-        container_layout.addLayout(header_row2)
+
+        self.body_widget = QtWidgets.QWidget()
+        body_layout = QtWidgets.QVBoxLayout(self.body_widget)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(6)
+        body_layout.addLayout(header_row2)
 
         # 2. Main Answer Display
         self.text_display = QtWidgets.QTextBrowser()
@@ -281,7 +319,7 @@ class StealthHUD(QtWidgets.QWidget):
         self.text_display.setOpenLinks(False)
         self.text_display.anchorClicked.connect(self._handle_anchor_clicked)
         self._apply_display_font_size()
-        container_layout.addWidget(self.text_display)
+        body_layout.addWidget(self.text_display)
 
         # 3. Audio level progress bar
         self.level_bar = QtWidgets.QProgressBar()
@@ -298,7 +336,7 @@ class StealthHUD(QtWidgets.QWidget):
                 background: #00e676;
             }
         """)
-        container_layout.addWidget(self.level_bar)
+        body_layout.addWidget(self.level_bar)
 
         # 3b. Live interim transcription caption bar (visible only while Live transcripts arrive)
         self.live_caption_label = QtWidgets.QLabel("")
@@ -308,7 +346,7 @@ class StealthHUD(QtWidgets.QWidget):
             "padding: 4px 8px; border-radius: 4px; border: 1px solid rgba(34, 211, 238, 45);"
         )
         self.live_caption_label.setVisible(False)
-        container_layout.addWidget(self.live_caption_label)
+        body_layout.addWidget(self.live_caption_label)
 
         # 4. Quick Actions Bar (Mode Switch + Smart Queries + Clipboard + Screen + Refresh)
         actions_layout = QtWidgets.QHBoxLayout()
@@ -383,7 +421,7 @@ class StealthHUD(QtWidgets.QWidget):
         actions_layout.addWidget(self.btn_refresh)
         actions_layout.addStretch()
 
-        container_layout.addLayout(actions_layout)
+        body_layout.addLayout(actions_layout)
 
         # 5. Quick input for manual question
         input_layout = QtWidgets.QHBoxLayout()
@@ -405,6 +443,12 @@ class StealthHUD(QtWidgets.QWidget):
         """)
         self.input_field.returnPressed.connect(self._handle_manual_ask)
 
+        self.btn_dictate = QtWidgets.QPushButton("🎙")
+        self.btn_dictate.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_dictate.setToolTip("Голосове диктування в поле вводу (Ctrl+Shift+D)")
+        self.btn_dictate.clicked.connect(self._toggle_dictation)
+        self._update_dictate_button_ui()
+
         self.btn_send = QtWidgets.QPushButton("OK")
         self.btn_send.setStyleSheet("""
             QPushButton {
@@ -422,8 +466,9 @@ class StealthHUD(QtWidgets.QWidget):
         self.btn_send.clicked.connect(self._handle_manual_ask)
 
         input_layout.addWidget(self.input_field)
+        input_layout.addWidget(self.btn_dictate)
         input_layout.addWidget(self.btn_send)
-        container_layout.addLayout(input_layout)
+        body_layout.addLayout(input_layout)
 
         # 6. Thin resize grip row
         grip_layout = QtWidgets.QHBoxLayout()
@@ -433,8 +478,9 @@ class StealthHUD(QtWidgets.QWidget):
         self.size_grip.setFixedSize(12, 10)
         self.size_grip.setStyleSheet("background: transparent;")
         grip_layout.addWidget(self.size_grip)
-        container_layout.addLayout(grip_layout)
+        body_layout.addLayout(grip_layout)
 
+        container_layout.addWidget(self.body_widget)
         main_layout.addWidget(self.container)
 
         self._update_mode_ui()
@@ -453,6 +499,8 @@ class StealthHUD(QtWidgets.QWidget):
         self.signal_ask_screen.connect(self._handle_ask_screen)
         self.signal_model_used.connect(self._on_model_used_slot)
         self.signal_live_transcript.connect(self.update_live_transcript)
+        self.signal_dictation_text.connect(self.append_dictated_text)
+        self.signal_toggle_dictation.connect(self._toggle_dictation)
 
     def _apply_display_font_size(self):
         self.text_display.setStyleSheet(f"""
@@ -478,6 +526,8 @@ class StealthHUD(QtWidgets.QWidget):
             self.on_save_config(self.config)
 
     def _persist_window_size(self):
+        if self.is_collapsed:
+            return
         self.config["hud_width"] = self.width()
         self.config["hud_height"] = self.height()
         if self.on_save_config:
@@ -654,6 +704,124 @@ class StealthHUD(QtWidgets.QWidget):
             self.on_change_source(self.audio_source)
         if self.on_save_config:
             self.on_save_config(self.config)
+
+    def _update_pin_button_ui(self):
+        if self.always_on_top:
+            self.btn_pin.setStyleSheet(
+                "QPushButton { color: #93c5fd; font-size: 11px; padding: 2px 6px; "
+                "background: rgba(59, 130, 246, 30); border: 1px solid rgba(59, 130, 246, 80); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(59, 130, 246, 50); }"
+            )
+            self.btn_pin.setToolTip("Поверх усіх вікон: Увімк (натисніть, щоб відкріпити)")
+        else:
+            self.btn_pin.setStyleSheet(
+                "QPushButton { color: #90a4ae; font-size: 11px; padding: 2px 6px; "
+                "background: rgba(255, 255, 255, 10); border: 1px solid rgba(255, 255, 255, 22); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(255, 255, 255, 25); color: #ffffff; }"
+            )
+            self.btn_pin.setToolTip("Поверх усіх вікон: Вимк (натисніть, щоб закріпити)")
+
+    def _toggle_always_on_top(self):
+        was_visible = self.isVisible()
+        self.always_on_top = not self.always_on_top
+        self.config["always_on_top"] = self.always_on_top
+        self._update_pin_button_ui()
+        self.setWindowFlags(self._build_window_flags())
+        if was_visible:
+            self.show()
+        self._apply_stealth_mode()
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def _toggle_collapsed(self):
+        self.is_collapsed = not self.is_collapsed
+        if self.is_collapsed:
+            self._expanded_height = self.height()
+            self.body_widget.setVisible(False)
+            self.setMinimumHeight(40)
+            self.resize(self.width(), 42)
+            self.btn_collapse.setText("□")
+            self.btn_collapse.setToolTip("Розгорнути вікно")
+        else:
+            self.body_widget.setVisible(True)
+            self.setMinimumSize(440, 380)
+            restore_h = max(380, self._expanded_height or int(self.config.get("hud_height", 560)))
+            self.resize(self.width(), restore_h)
+            self.btn_collapse.setText("—")
+            self.btn_collapse.setToolTip("Згорнути в компактну смужку")
+
+    def _update_wait_mode_button_ui(self):
+        if self.wait_mode == "long":
+            self.btn_wait_mode.setText("⏳ Довго")
+            self.btn_wait_mode.setStyleSheet(
+                "QPushButton { color: #fcd34d; font-size: 11px; padding: 3px 7px; "
+                "background: rgba(245, 158, 11, 28); border: 1px solid rgba(245, 158, 11, 80); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(245, 158, 11, 48); }"
+            )
+            self.btn_wait_mode.setToolTip("Очікування питання: Довго (терпить паузи в довгих питаннях)")
+        elif self.wait_mode == "manual":
+            self.btn_wait_mode.setText("✋ Ручний")
+            self.btn_wait_mode.setStyleSheet(
+                "QPushButton { color: #c4b5fd; font-size: 11px; padding: 3px 7px; "
+                "background: rgba(139, 92, 246, 30); border: 1px solid rgba(139, 92, 246, 85); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(139, 92, 246, 50); }"
+            )
+            self.btn_wait_mode.setToolTip("Очікування питання: Ручний (чекає натискання «Відповідь» або Ctrl+Shift+Space)")
+        else:
+            self.btn_wait_mode.setText("⚡ Швидко")
+            self.btn_wait_mode.setStyleSheet(
+                "QPushButton { color: #cfd8dc; font-size: 11px; padding: 3px 7px; "
+                "background: rgba(255, 255, 255, 12); border: 1px solid rgba(255, 255, 255, 22); border-radius: 4px; }"
+                "QPushButton:hover { background: rgba(255, 255, 255, 30); color: #ffffff; }"
+            )
+            self.btn_wait_mode.setToolTip("Очікування питання: Швидко (коротка пауза після фрази)")
+
+    def _cycle_wait_mode(self):
+        order = ("fast", "long", "manual")
+        idx = order.index(self.wait_mode) if self.wait_mode in order else 0
+        self.wait_mode = order[(idx + 1) % len(order)]
+        self.config["vad_wait_mode"] = self.wait_mode
+        self._update_wait_mode_button_ui()
+        if self.on_change_wait_mode:
+            self.on_change_wait_mode(self.wait_mode)
+        if self.on_save_config:
+            self.on_save_config(self.config)
+
+    def _update_dictate_button_ui(self):
+        if self.is_dictating:
+            self.btn_dictate.setText("⏹")
+            self.btn_dictate.setStyleSheet(
+                "QPushButton { background: rgba(239, 68, 68, 170); border: 1px solid #f87171; "
+                "border-radius: 4px; color: #ffffff; font-size: 12px; padding: 5px 9px; }"
+                "QPushButton:hover { background: rgba(239, 68, 68, 220); }"
+            )
+            self.btn_dictate.setToolTip("Зупинити диктування та вставити текст у поле вводу (Ctrl+Shift+D)")
+        else:
+            self.btn_dictate.setText("🎙")
+            self.btn_dictate.setStyleSheet(
+                "QPushButton { background: rgba(255, 255, 255, 14); border: 1px solid rgba(255, 255, 255, 24); "
+                "border-radius: 4px; color: #cfd8dc; font-size: 12px; padding: 5px 9px; }"
+                "QPushButton:hover { background: rgba(255, 255, 255, 30); color: #ffffff; }"
+            )
+            self.btn_dictate.setToolTip("Голосове диктування в поле вводу (Ctrl+Shift+D)")
+
+    @QtCore.pyqtSlot()
+    def _toggle_dictation(self):
+        self.is_dictating = not self.is_dictating
+        self._update_dictate_button_ui()
+        if self.on_toggle_dictation:
+            self.on_toggle_dictation(self.is_dictating)
+
+    @QtCore.pyqtSlot(str)
+    def append_dictated_text(self, text: str):
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        existing = self.input_field.text()
+        combined = f"{existing.rstrip()} {cleaned}" if existing.strip() else cleaned
+        self.input_field.setText(combined)
+        self.input_field.setFocus()
+        self.input_field.setCursorPosition(len(combined))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1068,7 +1236,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setWindowTitle("Налаштування LabDefense")
         self.setWindowFlags(QtCore.Qt.Dialog | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
         self.dragPosition = None
-        self.resize(500, 590)
+        self.resize(500, 640)
         self.setStyleSheet("""
             QDialog {
                 background-color: #14161c;
@@ -1078,7 +1246,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 color: #cfd8dc;
                 font-size: 12px;
             }
-            QLineEdit, QSpinBox, QComboBox {
+            QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
                 background: #252932;
                 border: 1px solid #3d4452;
                 border-radius: 4px;
@@ -1208,6 +1376,30 @@ class SettingsDialog(QtWidgets.QDialog):
         self.input_threshold.setValue(int(config.get("vad_silence_threshold", 90)))
         layout.addWidget(self.input_threshold)
 
+        vad_timing_row = QtWidgets.QHBoxLayout()
+        silence_col = QtWidgets.QVBoxLayout()
+        silence_col.addWidget(QtWidgets.QLabel("Пауза до відповіді (сек):"))
+        self.input_silence_duration = QtWidgets.QDoubleSpinBox()
+        self.input_silence_duration.setRange(0.3, 5.0)
+        self.input_silence_duration.setSingleStep(0.1)
+        self.input_silence_duration.setDecimals(2)
+        self.input_silence_duration.setSuffix(" с")
+        self.input_silence_duration.setValue(float(config.get("vad_silence_duration", 0.55)))
+        silence_col.addWidget(self.input_silence_duration)
+
+        max_speech_col = QtWidgets.QVBoxLayout()
+        max_speech_col.addWidget(QtWidgets.QLabel("Макс. довжина питання (сек):"))
+        self.input_max_speech = QtWidgets.QSpinBox()
+        self.input_max_speech.setRange(15, 120)
+        self.input_max_speech.setSingleStep(5)
+        self.input_max_speech.setSuffix(" с")
+        self.input_max_speech.setValue(int(round(float(config.get("vad_max_speech_duration", 45.0)))))
+        max_speech_col.addWidget(self.input_max_speech)
+
+        vad_timing_row.addLayout(silence_col, 1)
+        vad_timing_row.addLayout(max_speech_col, 1)
+        layout.addLayout(vad_timing_row)
+
         stats_row = QtWidgets.QHBoxLayout()
         self.check_auto_rank = QtWidgets.QCheckBox("Авто-рейтинг моделей за реальною швидкістю")
         self.check_auto_rank.setChecked(bool(config.get("auto_rank_models", True)))
@@ -1325,6 +1517,8 @@ class SettingsDialog(QtWidgets.QDialog):
             "lab_directory": lab_dir,
             "report_file": rep,
             "vad_silence_threshold": self.input_threshold.value(),
+            "vad_silence_duration": round(self.input_silence_duration.value(), 2),
+            "vad_max_speech_duration": float(self.input_max_speech.value()),
             "auto_rank_models": self.check_auto_rank.isChecked(),
             "lab_profiles": updated_profiles,
         }

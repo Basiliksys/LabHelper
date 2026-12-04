@@ -1,6 +1,7 @@
+import math
 import numpy as np
 
-from labdefense.audio_capture import compute_adaptive_silence_duration, select_active_chunk
+from labdefense.audio_capture import AudioCapture, compute_adaptive_silence_duration, select_active_chunk
 
 
 def test_adaptive_silence_duration():
@@ -40,3 +41,26 @@ def test_select_active_chunk_both_uses_louder_of_loopback_and_mic():
     chunk3, rms3, tag3 = select_active_chunk("mic", readings, has_loopback=True, fallback_chunk=fallback)
     assert tag3 == "mic"
     assert rms3 == 900.0
+
+
+def test_wait_modes_silence_duration_and_dictation_buffer():
+    # 'long' mode tolerates pauses >= 1.8s and scales up
+    assert compute_adaptive_silence_duration(0.55, 1.0, wait_mode="long") >= 1.8
+    assert compute_adaptive_silence_duration(2.2, 1.0, wait_mode="long") == 2.2
+    assert compute_adaptive_silence_duration(0.55, 20.0, wait_mode="long") >= 2.4
+
+    # 'manual' mode never auto-splits on silence
+    assert math.isinf(compute_adaptive_silence_duration(0.55, 1.0, wait_mode="manual"))
+    assert math.isinf(compute_adaptive_silence_duration(2.5, 40.0, wait_mode="manual"))
+
+    cap = AudioCapture(target_sample_rate=16000)
+    cap.set_wait_mode("long")
+    assert cap.wait_mode == "long"
+
+    assert cap.start_dictation() is True
+    assert cap.stop_dictation() is None
+
+    cap.start_dictation()
+    cap._dictation_frames.append(np.ones(4000, dtype=np.int16) * 500)  # 0.25s
+    wav = cap.stop_dictation()
+    assert wav is not None and wav[:4] == b"RIFF"

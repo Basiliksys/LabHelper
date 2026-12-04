@@ -110,4 +110,66 @@ def test_settings_dialog_profiles_and_auto_rank():
     vals = dlg.get_values()
     assert vals["gemini_model"] == "gemini-3.8-flash"
     assert vals["auto_rank_models"] is False
+    assert vals["vad_silence_duration"] == 0.55
+    assert vals["vad_max_speech_duration"] == 45.0
+
+    dlg.input_silence_duration.setValue(2.4)
+    dlg.input_max_speech.setValue(75)
+    vals2 = dlg.get_values()
+    assert vals2["vad_silence_duration"] == 2.4
+    assert vals2["vad_max_speech_duration"] == 75.0
     dlg.close()
+
+
+def test_hud_collapse_pin_wait_mode_and_dictation():
+    _get_app()
+    cfg = load_config()
+    wait_modes = []
+    dictation_states = []
+    hud = StealthHUD(
+        config=cfg,
+        on_change_wait_mode=lambda m: wait_modes.append(m),
+        on_toggle_dictation=lambda s: dictation_states.append(s),
+    )
+    hud.show()
+
+    # Issue #3: collapse & restore + always_on_top pin toggle
+    orig_height = hud.height()
+    hud.btn_collapse.click()
+    assert hud.is_collapsed is True
+    assert hud.body_widget.isVisible() is False
+    assert hud.height() <= 60
+    hud.btn_collapse.click()
+    assert hud.is_collapsed is False
+    assert hud.body_widget.isVisible() is True
+    assert hud.height() == orig_height
+
+    assert hud.always_on_top is True
+    hud.btn_pin.click()
+    assert hud.always_on_top is False
+    assert not bool(hud.windowFlags() & QtCore.Qt.WindowStaysOnTopHint)
+    hud.btn_pin.click()
+    assert hud.always_on_top is True
+    assert bool(hud.windowFlags() & QtCore.Qt.WindowStaysOnTopHint)
+
+    # Issue #1: wait mode cycle fast -> long -> manual -> fast
+    assert hud.wait_mode == "fast"
+    hud.btn_wait_mode.click()
+    assert hud.wait_mode == "long"
+    hud.btn_wait_mode.click()
+    assert hud.wait_mode == "manual"
+    hud.btn_wait_mode.click()
+    assert hud.wait_mode == "fast"
+    assert wait_modes == ["long", "manual", "fast"]
+
+    # Issue #2: dictation toggle & text insertion into input field
+    hud.btn_dictate.click()
+    assert hud.is_dictating is True
+    hud.btn_dictate.click()
+    assert hud.is_dictating is False
+    assert dictation_states == [True, False]
+
+    hud.input_field.setText("Поясни")
+    hud.append_dictated_text("як працює цей цикл")
+    assert hud.input_field.text() == "Поясни як працює цей цикл"
+    hud.close()

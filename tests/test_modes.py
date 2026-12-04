@@ -63,3 +63,16 @@ def test_cancel_current_preempts_slow_audio():
     a.cancel_current()
     t.join(timeout=2.0)
     assert res_holder.get("ans") == "[CANCELLED]"
+
+
+def test_transcribe_audio_returns_text_without_mutating_history():
+    a = make_assistant(
+        "gemini-3.5-flash-lite",
+        lambda m, cfg, calls: iter([FakeChunk("  Що таке поліморфізм?  ")]),
+        mode="defense",
+    )
+    a.history.append("Попередня відповідь")
+    text = a.transcribe_audio(b"RIFF....")
+    assert text == "Що таке поліморфізм?"
+    assert list(a.history) == ["Попередня відповідь"]
+    assert a.transcribe_audio(b"") == ""

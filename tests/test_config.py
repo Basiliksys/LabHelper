@@ -79,3 +79,29 @@ def test_get_base_dir_handles_frozen_and_source_modes(tmp_path, monkeypatch):
     assert cfg_mod._get_base_dir() == fake_exe.parent.resolve()
 
 
+def test_load_config_preserves_custom_vad_wait_and_always_on_top(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "config.json"
+    env_file = tmp_path / ".env"
+    monkeypatch.setattr(cfg_mod, "CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(cfg_mod, "ENV_FILE", env_file)
+    monkeypatch.setattr(cfg_mod, "get_stored_api_key", lambda: "")
+
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "vad_silence_duration": 2.0,
+                "vad_wait_mode": "long",
+                "vad_max_speech_duration": 60.0,
+                "always_on_top": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    loaded = cfg_mod.load_config()
+    assert loaded["vad_silence_duration"] == 2.0
+    assert loaded["vad_wait_mode"] == "long"
+    assert loaded["vad_max_speech_duration"] == 60.0
+    assert loaded["always_on_top"] is False
+
+

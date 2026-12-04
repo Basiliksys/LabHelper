@@ -129,6 +129,7 @@ DEFAULT_CONFIG = {
     "assistant_mode": "defense",       # "defense" (суфлер по лабі), "dub" (чистий дубляж), "chat" (AI-чат)
     "audio_source": "both",            # "both" (PC + Mic), "loopback" (PC only), "mic" (Mic only)
     "stealth_mode": True,
+    "always_on_top": True,
     "auto_rank_models": True,
     "two_tier_answers": True,
     "hud_opacity": 0.92,
@@ -137,6 +138,8 @@ DEFAULT_CONFIG = {
     "hud_font_size": 13,
     "vad_silence_threshold": 90,       # RMS audio energy threshold
     "vad_silence_duration": 0.55,      # Seconds of silence to trigger end of speech (fast response)
+    "vad_wait_mode": "fast",           # "fast", "long", "manual"
+    "vad_max_speech_duration": 45.0,   # Max seconds for a single continuous question
     "sample_rate": 16000,              # Optimal for Gemini audio
     "hotkey_toggle_hud": "ctrl+shift+h",
     "hotkey_clear": "ctrl+shift+c",
@@ -145,6 +148,7 @@ DEFAULT_CONFIG = {
     "hotkey_focus_input": "ctrl+shift+q",
     "hotkey_ask_clipboard": "ctrl+shift+v",
     "hotkey_ask_screen": "ctrl+shift+s",
+    "hotkey_dictate": "ctrl+shift+d",
     "lab_directory": "",
     "report_file": "",
     "lab_profiles": [],
@@ -198,8 +202,6 @@ def load_config() -> dict:
                         saved["gemini_model"] = normalize_model_name(saved.get("gemini_model"))
                     if saved.get("vad_silence_threshold") == 600:
                         saved["vad_silence_threshold"] = 90
-                    if saved.get("vad_silence_duration", 0.85) >= 0.75:
-                        saved["vad_silence_duration"] = 0.55
                     config.update(saved)
         except Exception as e:
             print(f"[Config] Error loading config.json: {e}")
@@ -222,6 +224,19 @@ def load_config() -> dict:
         config["live_model"] = live_model.strip()
     if config.get("assistant_mode") not in ("defense", "dub", "chat"):
         config["assistant_mode"] = "defense"
+    if config.get("vad_wait_mode") not in ("fast", "long", "manual"):
+        config["vad_wait_mode"] = "fast"
+    try:
+        sil_dur = float(config.get("vad_silence_duration", 0.55))
+    except (TypeError, ValueError):
+        sil_dur = 0.55
+    config["vad_silence_duration"] = max(0.3, min(5.0, sil_dur))
+    try:
+        max_speech = float(config.get("vad_max_speech_duration", 45.0))
+    except (TypeError, ValueError):
+        max_speech = 45.0
+    config["vad_max_speech_duration"] = max(15.0, min(120.0, max_speech))
+    config["always_on_top"] = bool(config.get("always_on_top", True))
     try:
         font_size = int(config.get("hud_font_size", 13))
     except (TypeError, ValueError):

@@ -444,3 +444,32 @@ class AIAssistant:
             on_chunk=on_chunk,
             on_model_used=on_model_used,
         )
+
+    def transcribe_audio(self, audio_wav_bytes: bytes) -> str:
+        """Transcribes recorded WAV speech into plain text without modifying conversation history."""
+        if not audio_wav_bytes or not self.api_key:
+            return ""
+        contents = [
+            types.Part.from_bytes(data=audio_wav_bytes, mime_type="audio/wav"),
+            (
+                "Транскрибуй це аудіо максимально точно мовою оригіналу (українська/англійська/російська). "
+                "Поверни ТІЛЬКИ розпізнаний текст без лапок, пояснень чи форматування. "
+                "Якщо мовлення немає, поверни порожній рядок."
+            ),
+        ]
+        system_prompt = (
+            "Ти точний двигун транскрипції мовлення в текст. Повертай лише розпізнаний текст."
+        )
+        try:
+            text = self._stream_with_fallback(
+                contents=contents,
+                system_prompt=system_prompt,
+                gen_id=None,
+            )
+            cleaned = (text or "").strip()
+            if cleaned in ("[CANCELLED]", "[SKIP]"):
+                return ""
+            return cleaned
+        except Exception as e:
+            print(f"[AIAssistant] Transcription error: {e}")
+            return ""

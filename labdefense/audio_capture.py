@@ -14,12 +14,26 @@ except ImportError as e:
     PYAUDIO_AVAILABLE = False
     print(f"[AudioCapture] pyaudiowpatch not available ({e}). Audio capture disabled.")
 
-def compute_adaptive_silence_duration(base_duration: float, speech_elapsed: float) -> float:
+def compute_adaptive_silence_duration(
+    base_duration: float,
+    speech_elapsed: float,
+    wait_mode: str = "fast",
+) -> float:
     """Extends silence threshold for longer utterances so mid-sentence pauses don't clip questions."""
+    if wait_mode == "manual":
+        return float("inf")
+    if wait_mode == "long":
+        effective_base = max(1.8, base_duration)
+        if speech_elapsed <= 3.0:
+            return effective_base
+        extra = 0.25 * ((speech_elapsed - 3.0) / 4.0)
+        cap = min(5.0, max(effective_base + 0.6, 2.5))
+        return max(effective_base, min(cap, effective_base + extra))
     if speech_elapsed <= 3.0:
         return base_duration
     extra = 0.15 * ((speech_elapsed - 3.0) / 4.0)
-    return max(base_duration, min(1.0, base_duration + extra))
+    cap = min(5.0, max(1.0, base_duration + 0.45))
+    return max(base_duration, min(cap, base_duration + extra))
 
 
 def select_active_chunk(
@@ -59,6 +73,7 @@ class AudioCapture:
         max_speech_duration: float = 28.0,
         target_sample_rate: int = 16000,
         audio_source: str = "both",  # "both", "loopback", "mic"
+        wait_mode: str = "fast",     # "fast", "long", "manual"
         on_speech_detected: Optional[Callable[[], None]] = None,
         on_speech_cancelled: Optional[Callable[[], None]] = None,
         on_question_ready: Optional[Callable[[bytes], None]] = None,
@@ -72,6 +87,7 @@ class AudioCapture:
         self.max_speech_duration = max_speech_duration
         self.target_sample_rate = target_sample_rate
         self.audio_source = audio_source
+        self.wait_mode = wait_mode if wait_mode in ("fast", "long", "manual") else "fast"
 
         self.on_speech_detected = on_speech_detected
         self.on_speech_cancelled = on_speech_cancelled
@@ -87,9 +103,42 @@ class AudioCapture:
         self.last_segment_source = ""
         self._thread: Optional[threading.Thread] = None
 
+        self._dictation_lock = threading.Lock()
+        self._dictating = False
+        self._dictation_frames: list[np.ndarray] = []
+        self._dictation_max_samples = int(target_sample_rate * 60)
+        self._dictation_sample_count = 0
+
     def set_audio_source(self, source: str):
         """Switch between 'both', 'loopback', and 'mic' dynamically."""
         self.audio_source = source
+
+    def set_wait_mode(self, mode: str):
+        """Switch question wait mode between 'fast', 'long', and 'manual'."""
+        if mode in ("fast", "long", "manual"):
+            self.wait_mode = mode
+
+    def start_dictation(self) -> bool:
+        """Starts microphone recording for speech-to-text dictation into the input field."""
+        with self._dictation_lock:
+            self._dictating = True
+            self._dictation_frames = []
+            self._dictation_sample_count = 0
+        return True
+
+    def stop_dictation(self) -> Optional[bytes]:
+        """Stops dictation and returns recorded WAV bytes if >= 0.2s, otherwise None."""
+        with self._dictation_lock:
+            self._dictating = False
+            frames = self._dictation_frames
+            self._dictation_frames = []
+            self._dictation_sample_count = 0
+        if not frames:
+            return None
+        full = np.concatenate(frames)
+        if len(full) < int(self.target_sample_rate * 0.2):
+            return None
+        return self._encode_to_wav(full)
 
     def set_live_streaming(self, enabled: bool):
         """Toggles continuous PCM chunk streaming + Hybrid VAD pause callbacks."""
@@ -235,6 +284,34 @@ class AudioCapture:
         while self.is_running:
             time.sleep(0.03)  # 30ms tick (~33 FPS)
 
+            if self._dictating:
+                readings: dict[str, tuple[np.ndarray, float]] = {}
+                for kind, st, rate, ch in streams:
+                    readings[kind] = self._read_stream_16k(st, rate, ch)
+                mic_chunk, mic_rms = readings.get("mic", (silent_30ms, 0.0))
+                if len(mic_chunk) == 0:
+                    mic_chunk, mic_rms, _ = select_active_chunk(
+                        self.audio_source, readings, has_loopback, silent_30ms
+                    )
+                if speaking:
+                    speaking = False
+                    speech_frames = []
+                    silence_start_time = None
+                    silence_frame_count = 0
+                    speech_start_time = None
+                    peak_rms = 0.0
+                with self._dictation_lock:
+                    if (
+                        self._dictating
+                        and len(mic_chunk) > 0
+                        and self._dictation_sample_count < self._dictation_max_samples
+                    ):
+                        self._dictation_frames.append(mic_chunk)
+                        self._dictation_sample_count += len(mic_chunk)
+                if self.on_level_update:
+                    self.on_level_update(mic_rms)
+                continue
+
             if self.is_paused:
                 # Drain streams while paused so old audio doesn't pile up
                 for _, st, r, c in streams:
@@ -332,6 +409,7 @@ class AudioCapture:
                         adaptive_silence = compute_adaptive_silence_duration(
                             self.silence_duration,
                             now - speech_start_time,
+                            wait_mode=self.wait_mode,
                         )
                         if now - silence_start_time >= adaptive_silence:
                             if self._live_streaming:
