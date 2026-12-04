@@ -12,6 +12,29 @@ def _get_app():
     return _QAPP
 
 
+def test_settings_dropdown_is_child_and_closes_with_dialog():
+    app = _get_app()
+    dialog = SettingsDialog({"stealth_mode": False})
+    dialog.show()
+    app.processEvents()
+    combo = dialog.combo_model
+    original = combo.currentIndex()
+    combo.showPopup()
+    app.processEvents()
+    assert combo.listView.isVisible()
+    assert combo.listView.window() is dialog
+    combo.selectIndex(combo.model().index((original + 1) % combo.count(), 0))
+    assert combo.currentIndex() != original
+    combo.showPopup()
+    dialog.hide()
+    app.processEvents()
+    assert not combo.listView.isVisible()
+    dialog.show()
+    app.processEvents()
+    assert not combo.listView.isVisible()
+    dialog.close()
+
+
 def test_hud_two_tier_rendering_and_copy(monkeypatch):
     _get_app()
     cfg = load_config()

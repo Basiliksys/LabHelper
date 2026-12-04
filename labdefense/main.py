@@ -2,7 +2,7 @@ import sys
 import html
 import threading
 from pathlib import Path
-from PyQt5 import QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
@@ -28,6 +28,7 @@ from labdefense.first_run import FirstRunWizard
 class LabDefenseApp:
     def __init__(self):
         self.app = QtWidgets.QApplication(sys.argv)
+        self.app.setOverrideCursor(QtGui.QCursor(QtCore.Qt.ArrowCursor))
         self.config = load_config()
 
         if not self.config.get("gemini_api_key"):
