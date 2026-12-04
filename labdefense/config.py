@@ -1,11 +1,12 @@
 import os
+import sys
 import json
 from pathlib import Path
 
 try:
     from dotenv import load_dotenv, set_key as dotenv_set_key
-    load_dotenv()
 except ImportError:
+    load_dotenv = None
     dotenv_set_key = None
 
 try:
@@ -15,9 +16,20 @@ except ImportError:
     keyring = None
     KEYRING_AVAILABLE = False
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+
+def _get_base_dir() -> Path:
+    """Returns executable directory when frozen (PyInstaller), or repository root otherwise."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+BASE_DIR = _get_base_dir()
 CONFIG_FILE = BASE_DIR / "config.json"
 ENV_FILE = BASE_DIR / ".env"
+
+if load_dotenv is not None:
+    load_dotenv(ENV_FILE)
 
 KEYRING_SERVICE = "LabDefenseCopilot"
 KEYRING_USERNAME = "gemini_api_key"

@@ -1,10 +1,15 @@
 import json
+import sys
 import time
 import threading
 from pathlib import Path
 from typing import Optional
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
 DEFAULT_STATS_FILE = BASE_DIR / "model_stats.json"
 
 

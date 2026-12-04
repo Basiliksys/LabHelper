@@ -77,10 +77,15 @@ flowchart LR
 
 ### Вимоги
 - **Windows 10 / 11** (потрібно для WASAPI Loopback та `WDA_EXCLUDEFROMCAPTURE`)
-- **Python 3.12+**
 - **Google Gemini API Key**
+- **Python 3.12+** *(потрібен лише для запуску з вихідного коду)*
 
-### Встановлення
+### Варіант 1: Завантажити `.exe` (Рекомендовано)
+1. Завантажте `LabDefense.exe` зі сторінки [останнього релізу](https://github.com/Basiliksys/LabHelper/releases/latest).
+2. Покладіть `LabDefense.exe` в окрему папку та запустіть (встановлювати Python не потрібно).
+3. Файли `config.json` та `model_stats.json` створюються поруч із `LabDefense.exe`, а Gemini API-ключ безпечно зберігається у Windows Credential Manager.
+
+### Варіант 2: Запуск із вихідного коду
 
 ```powershell
 git clone https://github.com/Basiliksys/LabHelper.git
@@ -91,6 +96,12 @@ python -m venv .venv
 
 pip install -r requirements.txt
 python run.py
+```
+
+Щоб зібрати `dist/LabDefense.exe` локально:
+```powershell
+pip install pyinstaller
+.\build_exe.bat
 ```
 
 ### Перше налаштування

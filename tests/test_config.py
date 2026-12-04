@@ -1,4 +1,6 @@
 import json
+import sys
+from pathlib import Path
 from labdefense import config as cfg_mod
 from labdefense.config import (
     DEPRECATED_MODEL_MAP,
@@ -62,4 +64,18 @@ def test_save_and_migrate_api_key_out_of_config_json(tmp_path, monkeypatch):
     on_disk2 = json.loads(cfg_file.read_text(encoding="utf-8"))
     assert "gemini_api_key" not in on_disk2
     assert stored["key"] == "NEW_SECRET_456"
+
+
+def test_get_base_dir_handles_frozen_and_source_modes(tmp_path, monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    expected_repo_root = Path(cfg_mod.__file__).resolve().parent.parent
+    assert cfg_mod._get_base_dir() == expected_repo_root
+
+    fake_exe = tmp_path / "dist" / "LabDefense.exe"
+    fake_exe.parent.mkdir(parents=True)
+    fake_exe.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    assert cfg_mod._get_base_dir() == fake_exe.parent.resolve()
+
 
