@@ -1,6 +1,7 @@
 import sys
 import html
 import threading
+import webbrowser
 from pathlib import Path
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -23,6 +24,7 @@ from labdefense.prompts import DEFENSE_SYSTEM_INSTRUCTION, DUB_SYSTEM_INSTRUCTIO
 from labdefense.model_stats import ModelStats
 from labdefense.stealth_hud import StealthHUD
 from labdefense.first_run import FirstRunWizard
+from labdefense.updater import apply_windows_exe_update, check_for_update, download_update
 
 
 class LabDefenseApp:
@@ -71,6 +73,8 @@ class LabDefenseApp:
             on_change_source=self._handle_change_source,
             on_change_wait_mode=self._handle_change_wait_mode,
             on_toggle_dictation=self._handle_toggle_dictation,
+            on_change_target_app=self._handle_change_target_app,
+            on_start_update=self._handle_start_update,
             on_clear_history=self._handle_clear_history,
             on_save_config=self._handle_save_config,
             on_reload_context=self._handle_reload_context,
@@ -93,6 +97,7 @@ class LabDefenseApp:
             on_level_update=self._on_level_update,
             on_pcm_chunk=self._on_pcm_chunk,
             on_utterance_pause=self._on_utterance_pause,
+            on_target_app_lost=self._on_target_app_lost,
         )
 
         # 4b. Live API Session Manager (optional WebSocket real-time mode)
@@ -178,6 +183,44 @@ class LabDefenseApp:
 
     def _handle_change_source(self, source: str):
         self.audio.set_audio_source(source)
+
+    def _handle_change_target_app(self, pid: int | None, app_name: str):
+        self.audio.set_target_process(pid, app_name)
+
+    def _on_target_app_lost(self, app_name: str):
+        self.hud.signal_target_app_lost.emit(app_name)
+
+    def _check_updates_worker(self):
+        threading.Event().wait(2.0)
+        release = check_for_update()
+        if release is not None:
+            self.hud.signal_update_available.emit(release)
+
+    def _handle_start_update(self, release):
+        if not getattr(sys, "frozen", False) or not getattr(release, "exe_url", ""):
+            webbrowser.open(getattr(release, "html_url", "https://github.com/Basiliksys/LabHelper/releases/latest"))
+            return
+        threading.Thread(
+            target=self._download_and_apply_update_worker,
+            args=(release,),
+            daemon=True,
+        ).start()
+
+    def _download_and_apply_update_worker(self, release):
+        try:
+            target_exe = Path(sys.executable).resolve()
+            new_exe = target_exe.with_name(f"{target_exe.name}.new")
+            self.hud.signal_update_status.emit("Завантаження оновлення: 0%")
+            download_update(
+                release,
+                new_exe,
+                on_progress=lambda pct: self.hud.signal_update_status.emit(f"Завантаження оновлення: {pct}%"),
+            )
+            self.hud.signal_update_status.emit("Перезапуск...")
+            if apply_windows_exe_update(new_exe, current_exe_path=target_exe):
+                QtCore.QTimer.singleShot(0, self.hud.close)
+        except Exception as e:
+            self.hud.signal_update_status.emit(f"Помилка оновлення: {e}")
 
     def _handle_change_wait_mode(self, mode: str):
         self.audio.set_wait_mode(mode)
@@ -472,9 +515,11 @@ class LabDefenseApp:
 
     def run(self):
         self.hud.show()
-        self.audio.start()
-        if self.config.get("live_mode_enabled", False):
+        self.audio.start(paused=not self.hud.is_listening)
+        if self.config.get("live_mode_enabled", False) and self.hud.is_listening:
             self._handle_toggle_live(True)
+        if self.config.get("check_updates_on_startup", True):
+            threading.Thread(target=self._check_updates_worker, daemon=True).start()
         sys.exit(self.app.exec_())
 
 

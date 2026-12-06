@@ -2,6 +2,7 @@ import math
 import numpy as np
 
 from labdefense.audio_capture import AudioCapture, compute_adaptive_silence_duration, select_active_chunk
+from labdefense.process_audio import ProcessAudioStream, convert_proctap_pcm_to_mono_int16, list_audio_apps
 
 
 def test_adaptive_silence_duration():
@@ -64,3 +65,34 @@ def test_wait_modes_silence_duration_and_dictation_buffer():
     cap._dictation_frames.append(np.ones(4000, dtype=np.int16) * 500)  # 0.25s
     wav = cap.stop_dictation()
     assert wav is not None and wav[:4] == b"RIFF"
+
+
+def test_start_paused_target_process_and_proctap_conversion():
+    cap = AudioCapture(target_sample_rate=16000)
+    cap.start(paused=True)
+    assert cap.is_paused is True
+
+    cap.set_target_process(12345, "Zoom")
+    assert cap._target_pid == 12345
+    assert cap._target_app_name == "Zoom"
+    cap.set_target_process(None)
+    assert cap._target_pid is None
+
+    # 48kHz stereo float32 -> 16kHz mono int16 (factor 3 downsample)
+    stereo_48k = np.full((480, 2), 0.5, dtype=np.float32)
+    mono_16k = convert_proctap_pcm_to_mono_int16(
+        stereo_48k.tobytes(), src_rate=48000, src_channels=2, target_sample_rate=16000
+    )
+    assert mono_16k.dtype == np.int16
+    assert len(mono_16k) == 160
+    assert abs(int(mono_16k[0]) - 16383) <= 2
+
+    stream = ProcessAudioStream(pid=12345, target_sample_rate=16000)
+    stream._on_data(stereo_48k.tobytes(), 480)
+    chunk, rms = stream.read_16k()
+    assert len(chunk) == 160
+    assert rms > 10000.0
+
+    # Ensure list_audio_apps returns a list of dicts cleanly
+    apps = list_audio_apps()
+    assert isinstance(apps, list)

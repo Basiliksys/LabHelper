@@ -48,7 +48,7 @@ It captures audio directly from your system output (WASAPI Loopback) and/or micr
 5. **Context Indexing & Pre-Defense Tools**
    - Automatically indexes source code (`.py`, `.c`, `.cpp`, `.cs`, `.java`, `.js`, `.ts`, `.go`, `.rs`, `.ipynb`, etc.) with exact **1:1 IDE line numbers**, alongside reports (`.md`, `.txt`, `.docx`, `.pdf`).
    - Supports **Saved Lab Profiles** (`lab_profiles`) for instant switching between subjects/labs.
-   - Includes **Screen Capture Q&A** (`Ctrl+Shift+S`), **Clipboard Q&A** (`Ctrl+Shift+V`), **Speech-to-Text Dictation** (`Ctrl+Shift+D` / `🎙` toggle into the input field), **Question Wait Modes** (`Fast / Long / Manual`), and **Collapse / Always-on-Top** (`—` / `📌`) controls.
+   - Includes **Screen Capture Q&A** (`Ctrl+Shift+S`), **Clipboard Q&A** (`Ctrl+Shift+V`), **Speech-to-Text Dictation** (`Ctrl+Shift+D` / `🎙` toggle into the input field), **Question Wait Modes** (`Fast / Long / Manual`), **Per-App Audio Capture** (listen to a specific app like Zoom/Browser), **Start Paused** (`auto_start_listening`), **Auto-Updater** via GitHub Releases, and **Collapse / Always-on-Top** (`—` / `📌`) controls.
 
 6. **Secure Credential Storage**
    - Stores your `GEMINI_API_KEY` in **Windows Credential Manager** via `keyring` (falling back to `.env`, never plaintext in `config.json`), guided by a `FirstRunWizard`.

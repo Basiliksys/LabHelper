@@ -103,5 +103,11 @@ def test_load_config_preserves_custom_vad_wait_and_always_on_top(tmp_path, monke
     assert loaded["vad_wait_mode"] == "long"
     assert loaded["vad_max_speech_duration"] == 60.0
     assert loaded["always_on_top"] is False
+    assert loaded["auto_start_listening"] is False
+    assert loaded["check_updates_on_startup"] is True
+
+    cfg_file.write_text(json.dumps({"auto_start_listening": True}), encoding="utf-8")
+    loaded2 = cfg_mod.load_config()
+    assert loaded2["auto_start_listening"] is True
 
 

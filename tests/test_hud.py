@@ -110,14 +110,17 @@ def test_settings_dialog_profiles_and_auto_rank():
     vals = dlg.get_values()
     assert vals["gemini_model"] == "gemini-3.8-flash"
     assert vals["auto_rank_models"] is False
+    assert vals["auto_start_listening"] is False
     assert vals["vad_silence_duration"] == 0.55
     assert vals["vad_max_speech_duration"] == 45.0
 
     dlg.input_silence_duration.setValue(2.4)
     dlg.input_max_speech.setValue(75)
+    dlg.check_auto_start.setChecked(True)
     vals2 = dlg.get_values()
     assert vals2["vad_silence_duration"] == 2.4
     assert vals2["vad_max_speech_duration"] == 75.0
+    assert vals2["auto_start_listening"] is True
     dlg.close()
 
 
@@ -172,4 +175,30 @@ def test_hud_collapse_pin_wait_mode_and_dictation():
     hud.input_field.setText("Поясни")
     hud.append_dictated_text("як працює цей цикл")
     assert hud.input_field.text() == "Поясни як працює цей цикл"
+
+    # Issue #7: default start-paused when auto_start_listening=False
+    assert hud.is_listening is False
+    assert hud.btn_listen.text() == "Старт"
+
+    # Issue #8: app selector Dropdown refreshes on popup and triggers callback
+    target_changes = []
+    hud.on_change_target_app = lambda pid, label: target_changes.append((pid, label))
+    hud.combo_app.on_before_popup = lambda: (
+        hud.combo_app.blockSignals(True),
+        hud.combo_app.clear(),
+        hud.combo_app.addItem("🔊 Усі програми", None),
+        hud.combo_app.addItem("Zoom — Meeting", (9999, "Zoom — Meeting")),
+        hud.combo_app.blockSignals(False),
+    )
+    hud.combo_app.showPopup()
+    assert hud.combo_app.count() == 2
+    hud.combo_app.selectIndex(hud.combo_app.model().index(1, 0))
+    assert target_changes == [(9999, "Zoom — Meeting")]
+
+    # Auto-update banner
+    from labdefense.updater import ReleaseInfo
+    rel = ReleaseInfo(version="9.9.9", tag="v9.9.9", html_url="https://example.com", exe_url="https://example.com/app.exe")
+    hud.show_update_available(rel)
+    assert hud.update_banner.isVisible() is True
+    assert "v9.9.9" in hud.update_label.text()
     hud.close()

@@ -4,6 +4,8 @@
     "audio_source": "both",
     "stealth_mode": true,
     "always_on_top": true,
+    "auto_start_listening": false,
+    "check_updates_on_startup": true,
     "auto_rank_models": true,
     "two_tier_answers": true,
     "hud_opacity": 0.92,

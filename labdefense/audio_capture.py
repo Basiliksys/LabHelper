@@ -6,6 +6,8 @@ from collections import deque
 import numpy as np
 from typing import Any, Callable, Optional, List, Tuple
 
+from labdefense.process_audio import ProcessAudioStream
+
 try:
     import pyaudiowpatch as pyaudio
     PYAUDIO_AVAILABLE = True
@@ -80,6 +82,7 @@ class AudioCapture:
         on_level_update: Optional[Callable[[float], None]] = None,
         on_pcm_chunk: Optional[Callable[[bytes, float, bool], None]] = None,
         on_utterance_pause: Optional[Callable[[], None]] = None,
+        on_target_app_lost: Optional[Callable[[str], None]] = None,
     ):
         self.silence_threshold = silence_threshold
         self.silence_duration = silence_duration
@@ -95,6 +98,7 @@ class AudioCapture:
         self.on_level_update = on_level_update
         self.on_pcm_chunk = on_pcm_chunk
         self.on_utterance_pause = on_utterance_pause
+        self.on_target_app_lost = on_target_app_lost
 
         self.is_running = False
         self.is_paused = False
@@ -109,9 +113,19 @@ class AudioCapture:
         self._dictation_max_samples = int(target_sample_rate * 60)
         self._dictation_sample_count = 0
 
+        self._target_lock = threading.Lock()
+        self._target_pid: Optional[int] = None
+        self._target_app_name: str = ""
+
     def set_audio_source(self, source: str):
         """Switch between 'both', 'loopback', and 'mic' dynamically."""
         self.audio_source = source
+
+    def set_target_process(self, pid: Optional[int], app_name: str = ""):
+        """Sets a target application PID for per-process loopback capture (None = all system audio)."""
+        with self._target_lock:
+            self._target_pid = int(pid) if pid else None
+            self._target_app_name = app_name or ""
 
     def set_wait_mode(self, mode: str):
         """Switch question wait mode between 'fast', 'long', and 'manual'."""
@@ -144,15 +158,16 @@ class AudioCapture:
         """Toggles continuous PCM chunk streaming + Hybrid VAD pause callbacks."""
         self._live_streaming = bool(enabled)
 
-    def start(self):
+    def start(self, paused: bool = False):
         if not PYAUDIO_AVAILABLE:
             print("[AudioCapture] Audio capture skipped because pyaudiowpatch is unavailable.")
             self.is_running = False
+            self.is_paused = bool(paused)
             return
         if self.is_running:
             return
         self.is_running = True
-        self.is_paused = False
+        self.is_paused = bool(paused)
         self._thread = threading.Thread(target=self._capture_loop, daemon=True)
         self._thread.start()
 
@@ -280,9 +295,47 @@ class AudioCapture:
         active_source_tag = ""
         peak_rms = 0.0
         noise_floor = 35.0
+        active_proc_stream: Optional[ProcessAudioStream] = None
+        active_proc_pid: Optional[int] = None
+        active_proc_name = ""
 
         while self.is_running:
             time.sleep(0.03)  # 30ms tick (~33 FPS)
+
+            with self._target_lock:
+                desired_pid = self._target_pid
+                desired_name = self._target_app_name
+
+            if desired_pid != active_proc_pid:
+                if active_proc_stream is not None:
+                    active_proc_stream.stop()
+                    active_proc_stream = None
+                active_proc_pid = desired_pid
+                active_proc_name = desired_name
+                if desired_pid is not None:
+                    proc_stream = ProcessAudioStream(desired_pid, self.target_sample_rate)
+                    if proc_stream.start():
+                        active_proc_stream = proc_stream
+                    else:
+                        active_proc_pid = None
+                        with self._target_lock:
+                            if self._target_pid == desired_pid:
+                                self._target_pid = None
+                                self._target_app_name = ""
+                        if self.on_target_app_lost:
+                            self.on_target_app_lost(desired_name or str(desired_pid))
+
+            if active_proc_stream is not None and not active_proc_stream.is_alive():
+                lost_name = active_proc_name or str(active_proc_pid)
+                active_proc_stream.stop()
+                active_proc_stream = None
+                active_proc_pid = None
+                active_proc_name = ""
+                with self._target_lock:
+                    self._target_pid = None
+                    self._target_app_name = ""
+                if self.on_target_app_lost:
+                    self.on_target_app_lost(lost_name)
 
             if self._dictating:
                 readings: dict[str, tuple[np.ndarray, float]] = {}
@@ -316,6 +369,8 @@ class AudioCapture:
                 # Drain streams while paused so old audio doesn't pile up
                 for _, st, r, c in streams:
                     self._read_stream_16k(st, r, c)
+                if active_proc_stream is not None:
+                    active_proc_stream.read_16k()
                 if speaking:
                     speaking = False
                     speech_frames = []
@@ -329,9 +384,14 @@ class AudioCapture:
             readings: dict[str, tuple[np.ndarray, float]] = {}
             for kind, st, rate, ch in streams:
                 readings[kind] = self._read_stream_16k(st, rate, ch)
+            if active_proc_stream is not None:
+                readings["loopback"] = active_proc_stream.read_16k()
 
             best_chunk, best_rms, chunk_source = select_active_chunk(
-                self.audio_source, readings, has_loopback, silent_30ms
+                self.audio_source,
+                readings,
+                has_loopback or (active_proc_stream is not None),
+                silent_30ms,
             )
 
             if self.on_level_update:
@@ -469,6 +529,8 @@ class AudioCapture:
                     speech_start_time = None
                     peak_rms = 0.0
 
+        if active_proc_stream is not None:
+            active_proc_stream.stop()
         for _, st, _, _ in streams:
             try:
                 st.stop_stream()

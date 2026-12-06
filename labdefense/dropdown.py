@@ -1,12 +1,16 @@
+from typing import Callable, Optional
 from PyQt5 import QtCore, QtWidgets
 
 
 class Dropdown(QtWidgets.QComboBox):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, on_before_popup: Optional[Callable[[], None]] = None):
         super().__init__(parent)
         self.listView = None
+        self.on_before_popup = on_before_popup
 
     def showPopup(self):
+        if self.on_before_popup:
+            self.on_before_popup()
         if not self.isEnabled() or not self.count():
             return
         if self.listView is None:

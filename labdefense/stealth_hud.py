@@ -13,6 +13,7 @@ if _PROJECT_ROOT not in sys.path:
 from labdefense.config import SUPPORTED_MODELS, LIVE_MODELS, normalize_model_name, upsert_lab_profile
 from labdefense.answer_parser import parse_answer, verify_code_reference
 from labdefense.dropdown import Dropdown
+from labdefense.process_audio import list_audio_apps
 
 # Win32 Constants for stealth screen sharing
 WDA_NONE = 0x00000000
@@ -77,6 +78,9 @@ class StealthHUD(QtWidgets.QWidget):
     signal_live_transcript = QtCore.pyqtSignal(str)
     signal_dictation_text = QtCore.pyqtSignal(str)
     signal_toggle_dictation = QtCore.pyqtSignal()
+    signal_target_app_lost = QtCore.pyqtSignal(str)
+    signal_update_available = QtCore.pyqtSignal(object)
+    signal_update_status = QtCore.pyqtSignal(str)
 
     def __init__(
         self,
@@ -93,6 +97,8 @@ class StealthHUD(QtWidgets.QWidget):
         on_change_source: Optional[Callable[[str], None]] = None,
         on_change_wait_mode: Optional[Callable[[str], None]] = None,
         on_toggle_dictation: Optional[Callable[[bool], None]] = None,
+        on_change_target_app: Optional[Callable[[Optional[int], str], None]] = None,
+        on_start_update: Optional[Callable[[object], None]] = None,
         on_clear_history: Optional[Callable[[], None]] = None,
         on_save_config: Optional[Callable[[dict], None]] = None,
         on_reload_context: Optional[Callable[[], str]] = None,
@@ -113,6 +119,8 @@ class StealthHUD(QtWidgets.QWidget):
         self.on_change_source = on_change_source
         self.on_change_wait_mode = on_change_wait_mode
         self.on_toggle_dictation = on_toggle_dictation
+        self.on_change_target_app = on_change_target_app
+        self.on_start_update = on_start_update
         self.on_clear_history = on_clear_history
         self.on_save_config = on_save_config
         self.on_reload_context = on_reload_context
@@ -128,6 +136,7 @@ class StealthHUD(QtWidgets.QWidget):
         raw_wait_mode = self.config.get("vad_wait_mode", "fast")
         self.wait_mode = raw_wait_mode if raw_wait_mode in ("fast", "long", "manual") else "fast"
         self.is_dictating = False
+        self._pending_release = None
         self.assistant_mode = (
             self.config.get("assistant_mode", "defense")
             if self.config.get("assistant_mode") in ("defense", "dub", "chat")
@@ -135,11 +144,11 @@ class StealthHUD(QtWidgets.QWidget):
         )
         self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
         self.hud_font_size = max(10, min(20, int(self.config.get("hud_font_size", 13))))
-        self._last_status_text = "Слухаю"
-        self._last_status_color = "#00e676"
 
         self.is_stealth_active = False
-        self.is_listening = True
+        self.is_listening = bool(self.config.get("auto_start_listening", False))
+        self._last_status_text = "Слухаю" if self.is_listening else "Пауза"
+        self._last_status_color = "#00e676" if self.is_listening else "#ffaa00"
         self.drag_position = None
         self._completed_html = ""
         self.context_text = ""
@@ -179,6 +188,26 @@ class StealthHUD(QtWidgets.QWidget):
                 background-color: #14161c;
                 border: 1px solid rgba(255, 255, 255, 35);
                 border-radius: 8px;
+            }
+            QListView#dropdownList {
+                background-color: #191e28;
+                color: #e0e6ed;
+                border: 1px solid #3d4452;
+                outline: none;
+                border-radius: 6px;
+                padding: 3px;
+                font-size: 11px;
+            }
+            QListView#dropdownList::item {
+                padding: 5px 6px;
+                min-height: 18px;
+            }
+            QListView#dropdownList::item:hover {
+                background: #232d3c;
+            }
+            QListView#dropdownList::item:selected {
+                color: #f1f5ff;
+                background: #253d5f;
             }
         """)
 
@@ -248,7 +277,7 @@ class StealthHUD(QtWidgets.QWidget):
         self.btn_force.setStyleSheet(btn_style)
         self.btn_force.clicked.connect(self._handle_force_answer)
 
-        self.btn_listen = QtWidgets.QPushButton("Пауза")
+        self.btn_listen = QtWidgets.QPushButton("Пауза" if self.is_listening else "Старт")
         self.btn_listen.setToolTip("Пауза / Старт прослуховування (Ctrl+Shift+L)")
         self.btn_listen.setStyleSheet(btn_style)
         self.btn_listen.clicked.connect(self._toggle_listening)
@@ -293,9 +322,35 @@ class StealthHUD(QtWidgets.QWidget):
         header_row1.addWidget(self.btn_collapse)
         header_row1.addWidget(self.btn_close)
 
+        self.combo_app = Dropdown(on_before_popup=self._refresh_audio_apps)
+        self.combo_app.setCursor(QtCore.Qt.PointingHandCursor)
+        self.combo_app.setToolTip("Програма для прослуховування (замість загального звуку ПК)")
+        self.combo_app.setMaximumWidth(175)
+        self.combo_app.setStyleSheet("""
+            QComboBox {
+                background: rgba(255, 255, 255, 12);
+                border: 1px solid rgba(255, 255, 255, 22);
+                border-radius: 4px;
+                color: #cfd8dc;
+                font-size: 11px;
+                padding: 3px 6px;
+            }
+            QComboBox:hover {
+                background: rgba(255, 255, 255, 26);
+                color: #ffffff;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 16px;
+            }
+        """)
+        self.combo_app.addItem("🔊 Усі програми", None)
+        self.combo_app.currentIndexChanged.connect(self._on_target_app_changed)
+
         header_row2 = QtWidgets.QHBoxLayout()
         header_row2.setSpacing(5)
         header_row2.addWidget(self.btn_source)
+        header_row2.addWidget(self.combo_app)
         header_row2.addWidget(self.btn_wait_mode)
         header_row2.addWidget(self.btn_force)
         header_row2.addWidget(self.btn_listen)
@@ -312,6 +367,38 @@ class StealthHUD(QtWidgets.QWidget):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(6)
         body_layout.addLayout(header_row2)
+
+        # Optional Auto-Update Banner (hidden until a newer GitHub Release is detected)
+        self.update_banner = QtWidgets.QFrame()
+        self.update_banner.setStyleSheet(
+            "QFrame { background: #172554; border: 1px solid #3b82f6; border-radius: 5px; }"
+        )
+        update_layout = QtWidgets.QHBoxLayout(self.update_banner)
+        update_layout.setContentsMargins(8, 4, 6, 4)
+        update_layout.setSpacing(6)
+        self.update_label = QtWidgets.QLabel("Доступне оновлення")
+        self.update_label.setStyleSheet("color: #dbeafe; font-size: 11px; border: none;")
+        self.btn_install_update = QtWidgets.QPushButton("Оновити")
+        self.btn_install_update.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_install_update.setStyleSheet(
+            "QPushButton { background: #2563eb; border: none; border-radius: 3px; "
+            "color: white; font-size: 11px; font-weight: bold; padding: 2px 8px; }"
+            "QPushButton:hover { background: #1d4ed8; }"
+        )
+        self.btn_install_update.clicked.connect(self._handle_install_update)
+        self.btn_dismiss_update = QtWidgets.QPushButton("×")
+        self.btn_dismiss_update.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_dismiss_update.setStyleSheet(
+            "QPushButton { background: transparent; border: none; color: #93c5fd; "
+            "font-size: 13px; font-weight: bold; padding: 0px 4px; }"
+            "QPushButton:hover { color: #ffffff; }"
+        )
+        self.btn_dismiss_update.clicked.connect(self.update_banner.hide)
+        update_layout.addWidget(self.update_label, 1)
+        update_layout.addWidget(self.btn_install_update)
+        update_layout.addWidget(self.btn_dismiss_update)
+        self.update_banner.setVisible(False)
+        body_layout.addWidget(self.update_banner)
 
         # 2. Main Answer Display
         self.text_display = QtWidgets.QTextBrowser()
@@ -484,7 +571,10 @@ class StealthHUD(QtWidgets.QWidget):
         main_layout.addWidget(self.container)
 
         self._update_mode_ui()
-        self.update_status("Слухаю", "#00e676")
+        if self.is_listening:
+            self.update_status("Слухаю", "#00e676")
+        else:
+            self.update_status("Пауза", "#ffaa00")
 
     def _connect_signals(self):
         self.signal_status.connect(self.update_status)
@@ -501,6 +591,9 @@ class StealthHUD(QtWidgets.QWidget):
         self.signal_live_transcript.connect(self.update_live_transcript)
         self.signal_dictation_text.connect(self.append_dictated_text)
         self.signal_toggle_dictation.connect(self._toggle_dictation)
+        self.signal_target_app_lost.connect(self._on_target_app_lost_slot)
+        self.signal_update_available.connect(self.show_update_available)
+        self.signal_update_status.connect(self.set_update_progress)
 
     def _apply_display_font_size(self):
         self.text_display.setStyleSheet(f"""
@@ -822,6 +915,65 @@ class StealthHUD(QtWidgets.QWidget):
         self.input_field.setText(combined)
         self.input_field.setFocus()
         self.input_field.setCursorPosition(len(combined))
+
+    def _refresh_audio_apps(self):
+        current_data = self.combo_app.currentData()
+        current_pid = current_data[0] if isinstance(current_data, tuple) else None
+        apps = list_audio_apps()
+        self.combo_app.blockSignals(True)
+        self.combo_app.clear()
+        self.combo_app.addItem("🔊 Усі програми", None)
+        selected_idx = 0
+        for idx, app in enumerate(apps, start=1):
+            self.combo_app.addItem(app["label"], (app["pid"], app["label"]))
+            if current_pid is not None and app["pid"] == current_pid:
+                selected_idx = idx
+        self.combo_app.setCurrentIndex(selected_idx)
+        self.combo_app.blockSignals(False)
+
+    def _on_target_app_changed(self, idx: int):
+        data = self.combo_app.itemData(idx)
+        if isinstance(data, tuple) and len(data) == 2:
+            pid, label = data
+        else:
+            pid, label = None, ""
+        if self.on_change_target_app:
+            self.on_change_target_app(pid, label)
+
+    @QtCore.pyqtSlot(str)
+    def _on_target_app_lost_slot(self, app_name: str):
+        self.combo_app.blockSignals(True)
+        self.combo_app.setCurrentIndex(0)
+        self.combo_app.blockSignals(False)
+        safe_name = html.escape(app_name or "Обрана програма")
+        self.append_info(
+            f"<div style='color: #fbbf24; font-size: 11px; margin-bottom: 4px;'>"
+            f"Програму «{safe_name}» закрито або недоступна — повернено системний звук.</div>"
+        )
+
+    @QtCore.pyqtSlot(object)
+    def show_update_available(self, release):
+        if release is None:
+            return
+        self._pending_release = release
+        ver = getattr(release, "tag", "") or getattr(release, "version", "")
+        self.update_label.setText(f"Доступне оновлення {ver}")
+        self.btn_install_update.setEnabled(True)
+        self.btn_install_update.setText("Оновити")
+        self.update_banner.setVisible(True)
+
+    @QtCore.pyqtSlot(str)
+    def set_update_progress(self, text: str):
+        self.update_label.setText(text)
+        self.update_banner.setVisible(True)
+
+    def _handle_install_update(self):
+        if self._pending_release is None:
+            return
+        self.btn_install_update.setEnabled(False)
+        self.btn_install_update.setText("...")
+        if self.on_start_update:
+            self.on_start_update(self._pending_release)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1410,6 +1562,11 @@ class SettingsDialog(QtWidgets.QDialog):
         stats_row.addWidget(self.btn_reset_stats)
         layout.addLayout(stats_row)
 
+        self.check_auto_start = QtWidgets.QCheckBox("Автоматично починати слухати при запуску")
+        self.check_auto_start.setChecked(bool(config.get("auto_start_listening", False)))
+        self.check_auto_start.setStyleSheet("color: #cfd8dc; font-size: 12px;")
+        layout.addWidget(self.check_auto_start)
+
         self._refresh_profile_combo()
 
         layout.addStretch()
@@ -1520,5 +1677,6 @@ class SettingsDialog(QtWidgets.QDialog):
             "vad_silence_duration": round(self.input_silence_duration.value(), 2),
             "vad_max_speech_duration": float(self.input_max_speech.value()),
             "auto_rank_models": self.check_auto_rank.isChecked(),
+            "auto_start_listening": self.check_auto_start.isChecked(),
             "lab_profiles": updated_profiles,
         }

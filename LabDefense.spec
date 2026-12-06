@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 hidden_imports = [
     "pyaudiowpatch",
@@ -9,17 +9,28 @@ hidden_imports = [
     "PIL",
 ]
 hidden_imports += collect_submodules("keyring.backends")
-try:
-    hidden_imports += collect_submodules("win32ctypes")
-except Exception:
-    pass
+for _pkg in ("win32ctypes", "proctap"):
+    try:
+        hidden_imports += collect_submodules(_pkg)
+    except Exception:
+        pass
 
 datas = collect_data_files("certifi")
+binaries = []
+for _pkg in ("proctap",):
+    try:
+        binaries += collect_dynamic_libs(_pkg)
+    except Exception:
+        pass
+    try:
+        datas += collect_data_files(_pkg)
+    except Exception:
+        pass
 
 a = Analysis(
     ["run.py"],
     pathex=[],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hidden_imports,
     hookspath=[],
@@ -30,7 +41,6 @@ a = Analysis(
         "_pytest",
         "tkinter",
         "matplotlib",
-        "scipy",
         "pandas",
         "fitz",
         "pymupdf",
