@@ -75,9 +75,44 @@ a = Analysis(
         "PyQt5.QtNetwork",
         "PyQt5.QtPrintSupport",
         "PyQt5.QtSvg",
+        "scipy.io",
+        "scipy.cluster",
+        "scipy.odr",
+        "scipy.datasets",
     ],
     noarchive=False,
 )
+
+_DROP_BINARIES = (
+    "opengl32sw.dll",
+    "d3dcompiler_47.dll",
+    "libegl.dll",
+    "libglesv2.dll",
+    "qt5network.dll",
+    "qt5qml.dll",
+    "qt5quick.dll",
+    "qt5svg.dll",
+    "qt5dbus.dll",
+    "qt5websockets.dll",
+    "qt5sql.dll",
+    "qt5multimedia.dll",
+    "pil/_avif",
+    "imageformats/qwebp.dll",
+    "imageformats/qtiff.dll",
+    "imageformats/qtga.dll",
+    "imageformats/qwbmp.dll",
+    "imageformats/qicns.dll",
+    "imageformats/qsvg.dll",
+    "imageformats/qgif.dll",
+)
+a.binaries = [
+    item for item in a.binaries
+    if not any(drop in item[0].replace("\\", "/").lower() for drop in _DROP_BINARIES)
+]
+a.datas = [
+    item for item in a.datas
+    if "pyqt5/qt5/translations/" not in item[0].replace("\\", "/").lower()
+]
 
 pyz = PYZ(a.pure)
 
