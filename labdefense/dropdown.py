@@ -3,10 +3,16 @@ from PyQt5 import QtCore, QtWidgets
 
 
 class Dropdown(QtWidgets.QComboBox):
-    def __init__(self, parent=None, on_before_popup: Optional[Callable[[], None]] = None):
+    def __init__(
+        self,
+        parent=None,
+        on_before_popup: Optional[Callable[[], None]] = None,
+        min_popup_width: int = 0,
+    ):
         super().__init__(parent)
         self.listView = None
         self.on_before_popup = on_before_popup
+        self.min_popup_width = int(min_popup_width)
 
     def showPopup(self):
         if self.on_before_popup:
@@ -18,19 +24,24 @@ class Dropdown(QtWidgets.QComboBox):
             self.listView.setObjectName("dropdownList")
             self.listView.setModel(self.model())
             self.listView.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            self.listView.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            self.listView.setTextElideMode(QtCore.Qt.ElideRight)
+            self.listView.setUniformItemSizes(True)
             self.listView.clicked.connect(self.selectIndex)
         self.listView.setCurrentIndex(self.model().index(self.currentIndex(), self.modelColumn()))
         parent = self.window()
         position = self.mapTo(parent, QtCore.QPoint(0, 0))
-        rowHeight = max(30, self.listView.sizeHintForRow(0))
-        desiredHeight = min(self.count() * rowHeight + 4, 240)
+        rowHeight = max(28, self.listView.sizeHintForRow(0))
+        desiredHeight = min(self.count() * rowHeight + 8, 240)
         below = parent.height() - position.y() - self.height()
         above = position.y()
         openBelow = below >= desiredHeight or below >= above
         available = below if openBelow else above
         height = max(0, min(desiredHeight, available))
-        top = position.y() + self.height() if openBelow else position.y() - height
-        self.listView.setGeometry(position.x(), top, min(self.width(), parent.width() - position.x()), height)
+        top = position.y() + self.height() + 2 if openBelow else position.y() - height - 2
+        popup_width = min(max(self.width(), self.min_popup_width), max(120, parent.width() - 16))
+        left = max(8, min(position.x(), parent.width() - popup_width - 8))
+        self.listView.setGeometry(left, top, popup_width, height)
         self.listView.show()
         self.listView.raise_()
         self.listView.setFocus()

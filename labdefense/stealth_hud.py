@@ -170,10 +170,55 @@ class StealthHUD(QtWidgets.QWidget):
 
     def _init_ui(self):
         self.setWindowFlags(self._build_window_flags())
-        self.setMinimumSize(440, 380)
+        self.setMinimumSize(550, 400)
         self.setWindowOpacity(self.config.get("hud_opacity", 0.92))
-        self.resize(self.config.get("hud_width", 540), self.config.get("hud_height", 560))
-        self.setStyleSheet("background-color: #14161c;")
+        self.resize(max(550, int(self.config.get("hud_width", 560))), self.config.get("hud_height", 560))
+        self.setStyleSheet("""
+            StealthHUD {
+                background-color: #12151c;
+            }
+            QListView#dropdownList {
+                background-color: #181c26;
+                color: #eef2f7;
+                border: 1px solid #334155;
+                outline: none;
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 11px;
+            }
+            QListView#dropdownList::item {
+                padding: 5px 8px;
+                min-height: 20px;
+                border-radius: 4px;
+            }
+            QListView#dropdownList::item:hover {
+                background: #242c3a;
+                color: #ffffff;
+            }
+            QListView#dropdownList::item:selected {
+                color: #f8fafc;
+                background: #253d5f;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+                margin: 2px 0;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(148, 163, 184, 70);
+                border-radius: 3px;
+                min-height: 24px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(148, 163, 184, 120);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+        """)
 
         screen = QtWidgets.QApplication.primaryScreen().geometry()
         self.move(max(0, screen.width() - self.width() - 30), 60)
@@ -185,39 +230,19 @@ class StealthHUD(QtWidgets.QWidget):
         self.container.setObjectName("container")
         self.container.setStyleSheet("""
             #container {
-                background-color: #14161c;
-                border: 1px solid rgba(255, 255, 255, 35);
+                background-color: #12151c;
+                border: 1px solid rgba(255, 255, 255, 30);
                 border-radius: 8px;
-            }
-            QListView#dropdownList {
-                background-color: #191e28;
-                color: #e0e6ed;
-                border: 1px solid #3d4452;
-                outline: none;
-                border-radius: 6px;
-                padding: 3px;
-                font-size: 11px;
-            }
-            QListView#dropdownList::item {
-                padding: 5px 6px;
-                min-height: 18px;
-            }
-            QListView#dropdownList::item:hover {
-                background: #232d3c;
-            }
-            QListView#dropdownList::item:selected {
-                color: #f1f5ff;
-                background: #253d5f;
             }
         """)
 
         container_layout = QtWidgets.QVBoxLayout(self.container)
-        container_layout.setContentsMargins(12, 10, 12, 4)
+        container_layout.setContentsMargins(12, 9, 12, 6)
         container_layout.setSpacing(6)
 
-        # 1. Two-row Header Bar (prevents clipping at 440-540px width)
+        # 1. Title Bar (Row 1): Status + Live/Stealth + Window Controls
         header_row1 = QtWidgets.QHBoxLayout()
-        header_row1.setSpacing(6)
+        header_row1.setSpacing(5)
 
         self.indicator = QtWidgets.QLabel("●")
         self.indicator.setStyleSheet("color: #00e676; font-size: 12px;")
@@ -241,15 +266,16 @@ class StealthHUD(QtWidgets.QWidget):
 
         btn_style = """
             QPushButton {
-                background: rgba(255, 255, 255, 12);
-                border: 1px solid rgba(255, 255, 255, 22);
-                border-radius: 4px;
-                color: #cfd8dc;
+                background: rgba(255, 255, 255, 11);
+                border: 1px solid rgba(255, 255, 255, 20);
+                border-radius: 5px;
+                color: #d6dde6;
                 font-size: 11px;
-                padding: 3px 7px;
+                padding: 3px 8px;
+                min-height: 18px;
             }
             QPushButton:hover {
-                background: rgba(255, 255, 255, 30);
+                background: rgba(255, 255, 255, 26);
                 color: #ffffff;
             }
         """
@@ -273,21 +299,25 @@ class StealthHUD(QtWidgets.QWidget):
         self._update_source_button_label()
 
         self.btn_force = QtWidgets.QPushButton("Відповідь")
+        self.btn_force.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_force.setToolTip("Примусово обробити запитане зараз (Ctrl+Shift+Space)")
         self.btn_force.setStyleSheet(btn_style)
         self.btn_force.clicked.connect(self._handle_force_answer)
 
         self.btn_listen = QtWidgets.QPushButton("Пауза" if self.is_listening else "Старт")
+        self.btn_listen.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_listen.setToolTip("Пауза / Старт прослуховування (Ctrl+Shift+L)")
         self.btn_listen.setStyleSheet(btn_style)
         self.btn_listen.clicked.connect(self._toggle_listening)
 
         self.btn_clear = QtWidgets.QPushButton("Очистити")
+        self.btn_clear.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_clear.setToolTip("Очистити екран та історію (Ctrl+Shift+C)")
         self.btn_clear.setStyleSheet(btn_style)
         self.btn_clear.clicked.connect(self.clear_content)
 
-        self.btn_settings = QtWidgets.QPushButton("Налашт.")
+        self.btn_settings = QtWidgets.QPushButton("⚙")
+        self.btn_settings.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_settings.setToolTip("Налаштування API ключа, моделі, профілів та файлів")
         self.btn_settings.setStyleSheet(btn_style)
         self.btn_settings.clicked.connect(self._open_settings)
@@ -318,22 +348,26 @@ class StealthHUD(QtWidgets.QWidget):
         header_row1.addStretch()
         header_row1.addWidget(self.btn_live)
         header_row1.addWidget(self.stealth_badge)
+        header_row1.addWidget(self.btn_settings)
         header_row1.addWidget(self.btn_pin)
         header_row1.addWidget(self.btn_collapse)
         header_row1.addWidget(self.btn_close)
 
-        self.combo_app = Dropdown(on_before_popup=self._refresh_audio_apps)
+        self.combo_app = Dropdown(on_before_popup=self._refresh_audio_apps, min_popup_width=240)
         self.combo_app.setCursor(QtCore.Qt.PointingHandCursor)
         self.combo_app.setToolTip("Програма для прослуховування (замість загального звуку ПК)")
-        self.combo_app.setMaximumWidth(175)
+        self.combo_app.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_app.setMinimumContentsLength(11)
+        self.combo_app.setFixedHeight(26)
+        self.combo_app.setMaximumWidth(145)
         self.combo_app.setStyleSheet("""
             QComboBox {
-                background: rgba(255, 255, 255, 12);
-                border: 1px solid rgba(255, 255, 255, 22);
-                border-radius: 4px;
-                color: #cfd8dc;
+                background: rgba(255, 255, 255, 11);
+                border: 1px solid rgba(255, 255, 255, 20);
+                border-radius: 5px;
+                color: #d6dde6;
                 font-size: 11px;
-                padding: 3px 6px;
+                padding: 2px 6px;
             }
             QComboBox:hover {
                 background: rgba(255, 255, 255, 26);
@@ -341,7 +375,7 @@ class StealthHUD(QtWidgets.QWidget):
             }
             QComboBox::drop-down {
                 border: none;
-                width: 16px;
+                width: 14px;
             }
         """)
         self.combo_app.addItem("🔊 Усі програми", None)
@@ -352,13 +386,10 @@ class StealthHUD(QtWidgets.QWidget):
         header_row2.addWidget(self.btn_source)
         header_row2.addWidget(self.combo_app)
         header_row2.addWidget(self.btn_wait_mode)
-        header_row2.addWidget(self.btn_force)
-        header_row2.addWidget(self.btn_listen)
-        header_row2.addWidget(self.btn_clear)
         header_row2.addStretch()
-        header_row2.addWidget(self.btn_font_down)
-        header_row2.addWidget(self.btn_font_up)
-        header_row2.addWidget(self.btn_settings)
+        header_row2.addWidget(self.btn_listen)
+        header_row2.addWidget(self.btn_force)
+        header_row2.addWidget(self.btn_clear)
 
         container_layout.addLayout(header_row1)
 
@@ -507,6 +538,8 @@ class StealthHUD(QtWidgets.QWidget):
         actions_layout.addWidget(self.btn_screen)
         actions_layout.addWidget(self.btn_refresh)
         actions_layout.addStretch()
+        actions_layout.addWidget(self.btn_font_down)
+        actions_layout.addWidget(self.btn_font_up)
 
         body_layout.addLayout(actions_layout)
 
@@ -837,8 +870,8 @@ class StealthHUD(QtWidgets.QWidget):
             self.btn_collapse.setToolTip("Розгорнути вікно")
         else:
             self.body_widget.setVisible(True)
-            self.setMinimumSize(440, 380)
-            restore_h = max(380, self._expanded_height or int(self.config.get("hud_height", 560)))
+            self.setMinimumSize(550, 400)
+            restore_h = max(400, self._expanded_height or int(self.config.get("hud_height", 560)))
             self.resize(self.width(), restore_h)
             self.btn_collapse.setText("—")
             self.btn_collapse.setToolTip("Згорнути в компактну смужку")
@@ -847,25 +880,25 @@ class StealthHUD(QtWidgets.QWidget):
         if self.wait_mode == "long":
             self.btn_wait_mode.setText("⏳ Довго")
             self.btn_wait_mode.setStyleSheet(
-                "QPushButton { color: #fcd34d; font-size: 11px; padding: 3px 7px; "
-                "background: rgba(245, 158, 11, 28); border: 1px solid rgba(245, 158, 11, 80); border-radius: 4px; }"
+                "QPushButton { color: #fcd34d; font-size: 11px; padding: 3px 8px; min-height: 18px; "
+                "background: rgba(245, 158, 11, 28); border: 1px solid rgba(245, 158, 11, 80); border-radius: 5px; }"
                 "QPushButton:hover { background: rgba(245, 158, 11, 48); }"
             )
             self.btn_wait_mode.setToolTip("Очікування питання: Довго (терпить паузи в довгих питаннях)")
         elif self.wait_mode == "manual":
             self.btn_wait_mode.setText("✋ Ручний")
             self.btn_wait_mode.setStyleSheet(
-                "QPushButton { color: #c4b5fd; font-size: 11px; padding: 3px 7px; "
-                "background: rgba(139, 92, 246, 30); border: 1px solid rgba(139, 92, 246, 85); border-radius: 4px; }"
+                "QPushButton { color: #c4b5fd; font-size: 11px; padding: 3px 8px; min-height: 18px; "
+                "background: rgba(139, 92, 246, 30); border: 1px solid rgba(139, 92, 246, 85); border-radius: 5px; }"
                 "QPushButton:hover { background: rgba(139, 92, 246, 50); }"
             )
             self.btn_wait_mode.setToolTip("Очікування питання: Ручний (чекає натискання «Відповідь» або Ctrl+Shift+Space)")
         else:
             self.btn_wait_mode.setText("⚡ Швидко")
             self.btn_wait_mode.setStyleSheet(
-                "QPushButton { color: #cfd8dc; font-size: 11px; padding: 3px 7px; "
-                "background: rgba(255, 255, 255, 12); border: 1px solid rgba(255, 255, 255, 22); border-radius: 4px; }"
-                "QPushButton:hover { background: rgba(255, 255, 255, 30); color: #ffffff; }"
+                "QPushButton { color: #d6dde6; font-size: 11px; padding: 3px 8px; min-height: 18px; "
+                "background: rgba(255, 255, 255, 11); border: 1px solid rgba(255, 255, 255, 20); border-radius: 5px; }"
+                "QPushButton:hover { background: rgba(255, 255, 255, 26); color: #ffffff; }"
             )
             self.btn_wait_mode.setToolTip("Очікування питання: Швидко (коротка пауза після фрази)")
 
