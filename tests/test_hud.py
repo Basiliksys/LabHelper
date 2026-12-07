@@ -12,6 +12,57 @@ def _get_app():
     return _QAPP
 
 
+def test_hover_tooltips_follow_saved_setting_and_stealth(monkeypatch):
+    app = _get_app()
+    saved = []
+    hud = StealthHUD(config={"stealth_mode": False}, on_save_config=lambda config: saved.append(dict(config)))
+    monkeypatch.setattr(hud, "_apply_stealth_mode", lambda: None)
+    settings = SettingsDialog(hud.config, hud)
+
+    class HoverTarget(QtWidgets.QWidget):
+        def event(self, event):
+            if event.type() == QtCore.QEvent.ToolTip:
+                event.ignore()
+                return True
+            return super().event(event)
+
+    def tooltip_is_blocked(widget):
+        event = QtGui.QHelpEvent(QtCore.QEvent.ToolTip, QtCore.QPoint(), QtCore.QPoint())
+        app.sendEvent(widget, event)
+        return event.isAccepted()
+
+    targets = [HoverTarget(hud), HoverTarget(settings)]
+    try:
+        assert settings.check_hover_tooltips.isChecked()
+        assert not any(map(tooltip_is_blocked, targets))
+
+        def reject(dialog):
+            dialog.check_hover_tooltips.setChecked(False)
+            return QtWidgets.QDialog.Rejected
+
+        monkeypatch.setattr(SettingsDialog, "exec_", reject)
+        hud._open_settings()
+        assert not saved
+        assert not any(map(tooltip_is_blocked, targets))
+
+        def accept(dialog):
+            dialog.check_hover_tooltips.setChecked(False)
+            return QtWidgets.QDialog.Accepted
+
+        monkeypatch.setattr(SettingsDialog, "exec_", accept)
+        hud._open_settings()
+        assert saved[-1]["show_hover_tooltips"] is False
+        assert all(map(tooltip_is_blocked, targets))
+
+        hud.config["show_hover_tooltips"] = True
+        hud._toggle_stealth_mode()
+        assert all(map(tooltip_is_blocked, targets))
+        hud._toggle_stealth_mode()
+        assert not any(map(tooltip_is_blocked, targets))
+    finally:
+        app.removeEventFilter(hud)
+
+
 def test_settings_dropdown_is_child_and_closes_with_dialog():
     app = _get_app()
     dialog = SettingsDialog({"stealth_mode": False})

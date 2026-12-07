@@ -163,6 +163,7 @@ class StealthHUD(QtWidgets.QWidget):
 
         self._init_ui()
         self._connect_signals()
+        QtWidgets.QApplication.instance().installEventFilter(self)
 
     def _build_window_flags(self):
         flags = QtCore.Qt.FramelessWindowHint | QtCore.Qt.Tool
@@ -634,10 +635,6 @@ class StealthHUD(QtWidgets.QWidget):
         ):
             _btn.setFocusPolicy(QtCore.Qt.NoFocus)
 
-        self.installEventFilter(self)
-        self.input_field.installEventFilter(self)
-        self.text_display.installEventFilter(self)
-
         self._update_mode_ui()
         if self.is_listening:
             self.update_status("Слухаю", "#00e676")
@@ -665,7 +662,14 @@ class StealthHUD(QtWidgets.QWidget):
         self.signal_request_close.connect(self.close)
 
     def eventFilter(self, watched, event):
-        if event.type() == QtCore.QEvent.KeyPress:
+        if event.type() == QtCore.QEvent.ToolTip and (
+            self.stealth_enabled or not self.config.get("show_hover_tooltips", True)
+        ):
+            event.accept()
+            return True
+        if event.type() == QtCore.QEvent.KeyPress and watched in (
+            self, self.input_field, self.text_display
+        ):
             mods = event.modifiers()
             if (
                 event.key() == QtCore.Qt.Key_Space
@@ -855,6 +859,8 @@ class StealthHUD(QtWidgets.QWidget):
     def _toggle_stealth_mode(self):
         self.stealth_enabled = not self.stealth_enabled
         self.config["stealth_mode"] = self.stealth_enabled
+        if self.stealth_enabled:
+            QtWidgets.QToolTip.hideText()
         self._apply_stealth_mode()
         if self.on_save_config:
             self.on_save_config(self.config)
@@ -1448,6 +1454,8 @@ class StealthHUD(QtWidgets.QWidget):
         if dialog.exec_() == QtWidgets.QDialog.Accepted:
             new_conf = dialog.get_values()
             self.config.update(new_conf)
+            if not self.config["show_hover_tooltips"]:
+                QtWidgets.QToolTip.hideText()
             self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
             self.update_status(self._last_status_text, self._last_status_color)
             if self.on_save_config:
@@ -1652,6 +1660,11 @@ class SettingsDialog(QtWidgets.QDialog):
         auto_start_row.addWidget(self.btn_check_update)
         layout.addLayout(auto_start_row)
 
+        self.check_hover_tooltips = QtWidgets.QCheckBox("Показувати підказки при наведенні")
+        self.check_hover_tooltips.setChecked(bool(config.get("show_hover_tooltips", True)))
+        self.check_hover_tooltips.setStyleSheet("color: #cfd8dc; font-size: 12px;")
+        layout.addWidget(self.check_hover_tooltips)
+
         self._refresh_profile_combo()
 
         layout.addStretch()
@@ -1777,5 +1790,6 @@ class SettingsDialog(QtWidgets.QDialog):
             "vad_max_speech_duration": float(self.input_max_speech.value()),
             "auto_rank_models": self.check_auto_rank.isChecked(),
             "auto_start_listening": self.check_auto_start.isChecked(),
+            "show_hover_tooltips": self.check_hover_tooltips.isChecked(),
             "lab_profiles": updated_profiles,
         }
