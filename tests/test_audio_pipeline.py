@@ -1,6 +1,8 @@
 import math
 import numpy as np
+from types import SimpleNamespace
 
+import labdefense.audio_capture as audio_capture
 from labdefense.audio_capture import AudioCapture, compute_adaptive_silence_duration, select_active_chunk
 from labdefense.process_audio import ProcessAudioStream, convert_proctap_pcm_to_mono_int16, list_audio_apps
 
@@ -10,6 +12,32 @@ def test_adaptive_silence_duration():
     assert compute_adaptive_silence_duration(0.55, 3.0) == 0.55
     assert abs(compute_adaptive_silence_duration(0.55, 7.0) - 0.70) < 1e-6
     assert compute_adaptive_silence_duration(0.55, 30.0) == 1.0
+
+
+def test_microphone_capture_resolves_current_index_and_falls_back(monkeypatch):
+    default = {"name": "Default", "index": 1, "maxInputChannels": 1, "defaultSampleRate": 48000}
+    usb = dict(default, name="USB", index=7, hostApi=0)
+    loopback = dict(usb, name="Loopback", index=3, isLoopbackDevice=True)
+    opened = []
+
+    def open_stream(**kwargs):
+        index = kwargs["input_device_index"]
+        opened.append(index)
+        return object()
+
+    monkeypatch.setattr(audio_capture, "pyaudio", SimpleNamespace(paInt16=8))
+    backend = SimpleNamespace(
+        get_default_wasapi_loopback=lambda: loopback,
+        get_default_input_device_info=lambda: default,
+        get_device_info_generator=lambda: iter([usb, loopback]),
+        get_host_api_info_by_index=lambda _: {"name": "WASAPI"},
+        open=open_stream,
+    )
+    assert list(audio_capture._microphone_devices(backend)) == ["USB (WASAPI)"]
+    capture = AudioCapture()
+    capture._open_streams(backend, "USB (WASAPI)")
+    capture._open_streams(backend, "Disconnected (WASAPI)")
+    assert opened == [3, 7, 3, 1]
 
 
 def test_select_active_chunk_both_uses_louder_of_loopback_and_mic():

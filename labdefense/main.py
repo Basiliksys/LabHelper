@@ -75,6 +75,7 @@ class LabDefenseApp:
             on_toggle_dictation=self._handle_toggle_dictation,
             on_change_target_app=self._handle_change_target_app,
             on_start_update=self._handle_start_update,
+            on_list_microphones=lambda: self.audio.list_microphones(),
             on_clear_history=self._handle_clear_history,
             on_save_config=self._handle_save_config,
             on_reload_context=self._handle_reload_context,
@@ -90,6 +91,7 @@ class LabDefenseApp:
             max_speech_duration=float(self.config.get("vad_max_speech_duration", 45.0)),
             target_sample_rate=int(self.config.get("sample_rate", 16000)),
             audio_source=self.config.get("audio_source", "both"),
+            microphone_device=self.config.get("microphone_device"),
             wait_mode=self.config.get("vad_wait_mode", "fast"),
             on_speech_detected=self._on_speech_detected,
             on_speech_cancelled=self._on_speech_cancelled,
@@ -482,6 +484,7 @@ class LabDefenseApp:
 
     def _handle_save_config(self, new_config: dict):
         save_config(new_config)
+        self.audio.set_microphone_device(new_config.get("microphone_device"))
         self.ai.update_key(new_config.get("gemini_api_key", ""))
         self.ai.update_model(new_config.get("gemini_model", "gemini-3.5-flash-lite"))
         self.ai.set_mode(new_config.get("assistant_mode", "defense"))

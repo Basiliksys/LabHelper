@@ -63,6 +63,31 @@ def test_hover_tooltips_follow_saved_setting_and_stealth(monkeypatch):
         app.removeEventFilter(hud)
 
 
+def test_microphone_dropdown_refreshes_on_each_open_and_retains_selection():
+    app = _get_app()
+    microphones = ["USB (WASAPI)"]
+    dialog = SettingsDialog(
+        {"stealth_mode": False, "microphone_device": microphones[0]},
+        on_list_microphones=lambda: list(microphones),
+    )
+    try:
+        dialog.show()
+        app.processEvents()
+        combo = dialog.combo_microphone
+        combo.showPopup()
+        assert combo.currentData() == "USB (WASAPI)"
+        combo.hidePopup()
+
+        microphones[:] = ["Headset (WASAPI)"]
+        combo.showPopup()
+        assert combo.listView.isVisible()
+        assert "недоступний" in combo.currentText()
+        combo.selectIndex(combo.model().index(combo.findData(microphones[0]), 0))
+        assert dialog.get_values()["microphone_device"] == microphones[0]
+    finally:
+        dialog.close()
+
+
 def test_settings_dropdown_is_child_and_closes_with_dialog():
     app = _get_app()
     dialog = SettingsDialog({"stealth_mode": False})
@@ -177,7 +202,7 @@ def test_settings_dialog_profiles_and_auto_rank():
 
 def test_hud_collapse_pin_wait_mode_and_dictation():
     _get_app()
-    cfg = load_config()
+    cfg = {"always_on_top": True, "vad_wait_mode": "fast", "auto_start_listening": False}
     wait_modes = []
     dictation_states = []
     hud = StealthHUD(

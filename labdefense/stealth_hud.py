@@ -106,6 +106,7 @@ class StealthHUD(QtWidgets.QWidget):
         on_reload_context: Optional[Callable[[], str]] = None,
         on_reset_stats: Optional[Callable[[], None]] = None,
         on_close_app: Optional[Callable[[], None]] = None,
+        on_list_microphones: Optional[Callable[[], Optional[list[str]]]] = None,
     ):
         super().__init__()
         self.config = config
@@ -128,6 +129,7 @@ class StealthHUD(QtWidgets.QWidget):
         self.on_reload_context = on_reload_context
         self.on_reset_stats = on_reset_stats
         self.on_close_app = on_close_app
+        self.on_list_microphones = on_list_microphones
 
         self.stealth_enabled = bool(self.config.get("stealth_mode", True))
         self.always_on_top = bool(self.config.get("always_on_top", True))
@@ -1450,7 +1452,10 @@ class StealthHUD(QtWidgets.QWidget):
         )
 
     def _open_settings(self):
-        dialog = SettingsDialog(self.config, self, on_reset_stats=self.on_reset_stats)
+        dialog = SettingsDialog(
+            self.config, self, on_reset_stats=self.on_reset_stats,
+            on_list_microphones=self.on_list_microphones,
+        )
         if dialog.exec_() == QtWidgets.QDialog.Accepted:
             new_conf = dialog.get_values()
             self.config.update(new_conf)
@@ -1466,10 +1471,15 @@ class StealthHUD(QtWidgets.QWidget):
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    def __init__(self, config: dict, parent=None, on_reset_stats: Optional[Callable[[], None]] = None):
+    def __init__(
+        self, config: dict, parent=None,
+        on_reset_stats: Optional[Callable[[], None]] = None,
+        on_list_microphones: Optional[Callable[[], Optional[list[str]]]] = None,
+    ):
         super().__init__(parent)
         self.config = config
         self.on_reset_stats = on_reset_stats
+        self.on_list_microphones = on_list_microphones
         self.profiles: list[dict] = [
             dict(p) for p in (config.get("lab_profiles") or []) if isinstance(p, dict)
         ]
@@ -1640,6 +1650,16 @@ class SettingsDialog(QtWidgets.QDialog):
         vad_timing_row.addLayout(max_speech_col, 1)
         layout.addLayout(vad_timing_row)
 
+        microphone_row = QtWidgets.QHBoxLayout()
+        microphone_label = QtWidgets.QLabel("&Мікрофон")
+        self.combo_microphone = Dropdown(on_before_popup=self._refresh_microphones, min_popup_width=360)
+        self.combo_microphone.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        microphone_label.setBuddy(self.combo_microphone)
+        microphone_row.addWidget(microphone_label)
+        microphone_row.addWidget(self.combo_microphone, 1)
+        layout.addLayout(microphone_row)
+        self._set_microphone_options([], config.get("microphone_device"), listing_available=False)
+
         stats_row = QtWidgets.QHBoxLayout()
         self.check_auto_rank = QtWidgets.QCheckBox("Авто-рейтинг моделей за реальною швидкістю")
         self.check_auto_rank.setChecked(bool(config.get("auto_rank_models", True)))
@@ -1680,6 +1700,22 @@ class SettingsDialog(QtWidgets.QDialog):
         super().showEvent(event)
         if self.config.get("stealth_mode", True):
             apply_window_stealth(self, enable=True)
+
+    def _refresh_microphones(self):
+        if self.on_list_microphones:
+            devices = self.on_list_microphones()
+            if devices is not None:
+                self._set_microphone_options(devices, self.combo_microphone.currentData())
+
+    def _set_microphone_options(self, devices, selected, listing_available=True):
+        self.combo_microphone.clear()
+        self.combo_microphone.addItem("Системний за замовчуванням", None)
+        for device in devices:
+            self.combo_microphone.addItem(device, device)
+        if selected and selected not in devices:
+            label = f"{selected} (недоступний)" if listing_available else selected
+            self.combo_microphone.addItem(label, selected)
+        self.combo_microphone.setCurrentIndex(max(0, self.combo_microphone.findData(selected)))
 
     def mousePressEvent(self, event):
         if event.button() == QtCore.Qt.LeftButton and event.pos().y() < 40:
@@ -1791,5 +1827,6 @@ class SettingsDialog(QtWidgets.QDialog):
             "auto_rank_models": self.check_auto_rank.isChecked(),
             "auto_start_listening": self.check_auto_start.isChecked(),
             "show_hover_tooltips": self.check_hover_tooltips.isChecked(),
+            "microphone_device": self.combo_microphone.currentData(),
             "lab_profiles": updated_profiles,
         }

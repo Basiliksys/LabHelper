@@ -159,6 +159,7 @@ DEFAULT_CONFIG = {
     "always_on_top": True,
     "auto_start_listening": False,
     "show_hover_tooltips": True,
+    "microphone_device": None,
     "check_updates_on_startup": True,
     "auto_rank_models": True,
     "two_tier_answers": True,
@@ -269,6 +270,8 @@ def load_config() -> dict:
     config["always_on_top"] = bool(config.get("always_on_top", True))
     config["auto_start_listening"] = bool(config.get("auto_start_listening", False))
     config["show_hover_tooltips"] = bool(config.get("show_hover_tooltips", True))
+    microphone_device = config.get("microphone_device")
+    config["microphone_device"] = microphone_device if isinstance(microphone_device, str) and microphone_device else None
     config["check_updates_on_startup"] = bool(config.get("check_updates_on_startup", True))
     try:
         font_size = int(config.get("hud_font_size", 13))

@@ -3,6 +3,8 @@ import wave
 import time
 import threading
 from collections import deque
+from concurrent.futures import Future, TimeoutError
+from queue import Empty, SimpleQueue
 import numpy as np
 from typing import Any, Callable, Optional, List, Tuple
 
@@ -15,6 +17,23 @@ except ImportError as e:
     pyaudio = None
     PYAUDIO_AVAILABLE = False
     print(f"[AudioCapture] pyaudiowpatch not available ({e}). Audio capture disabled.")
+
+
+def _microphone_devices(p: Any) -> dict[str, dict]:
+    devices = {}
+    for device in p.get_device_info_generator():
+        if device["maxInputChannels"] <= 0 or device.get("isLoopbackDevice"):
+            continue
+        host = p.get_host_api_info_by_index(device["hostApi"])["name"]
+        label = f"{device['name']} ({host})"
+        key = label
+        ordinal = 2
+        while key in devices:
+            key = f"{label} #{ordinal}"
+            ordinal += 1
+        devices[key] = device
+    return devices
+
 
 def compute_adaptive_silence_duration(
     base_duration: float,
@@ -83,6 +102,7 @@ class AudioCapture:
         on_pcm_chunk: Optional[Callable[[bytes, float, bool], None]] = None,
         on_utterance_pause: Optional[Callable[[], None]] = None,
         on_target_app_lost: Optional[Callable[[str], None]] = None,
+        microphone_device: Optional[str] = None,
     ):
         self.silence_threshold = silence_threshold
         self.silence_duration = silence_duration
@@ -90,6 +110,8 @@ class AudioCapture:
         self.max_speech_duration = max_speech_duration
         self.target_sample_rate = target_sample_rate
         self.audio_source = audio_source
+        self.microphone_device = microphone_device
+        self._microphone_refresh_requests: SimpleQueue[Future[Optional[list[str]]]] = SimpleQueue()
         self.wait_mode = wait_mode if wait_mode in ("fast", "long", "manual") else "fast"
 
         self.on_speech_detected = on_speech_detected
@@ -120,6 +142,26 @@ class AudioCapture:
     def set_audio_source(self, source: str):
         """Switch between 'both', 'loopback', and 'mic' dynamically."""
         self.audio_source = source
+
+    def set_microphone_device(self, device: Optional[str]):
+        self.microphone_device = device
+
+    def list_microphones(self) -> Optional[list[str]]:
+        if not PYAUDIO_AVAILABLE:
+            return []
+        if self.is_running:
+            result: Future[Optional[list[str]]] = Future()
+            self._microphone_refresh_requests.put(result)
+            try:
+                return result.result(timeout=1.5)
+            except TimeoutError:
+                return None
+        try:
+            with pyaudio.PyAudio() as p:
+                return list(_microphone_devices(p))
+        except Exception as e:
+            print(f"[AudioCapture] Could not list microphones: {e}")
+            return None
 
     def set_target_process(self, pid: Optional[int], app_name: str = ""):
         """Sets a target application PID for per-process loopback capture (None = all system audio)."""
@@ -186,7 +228,7 @@ class AudioCapture:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
 
-    def _open_streams(self, p: Any) -> List[Tuple[str, object, int, int]]:
+    def _open_streams(self, p: Any, microphone_device: Optional[str]) -> List[Tuple[str, object, int, int]]:
         """Opens both Loopback (system audio) and Microphone streams safely."""
         streams = []
 
@@ -208,25 +250,37 @@ class AudioCapture:
         except Exception as e:
             print(f"[AudioCapture] Could not open WASAPI loopback: {e}")
 
-        # 2. Open Default Microphone Input
-        try:
-            mic_dev = p.get_default_input_device_info()
-            mic_rate = int(mic_dev["defaultSampleRate"])
-            mic_ch = max(1, min(2, int(mic_dev["maxInputChannels"])))
-            mic_stream = p.open(
-                format=pyaudio.paInt16,
-                channels=mic_ch,
-                rate=mic_rate,
-                input=True,
-                input_device_index=mic_dev["index"],
-                frames_per_buffer=1024,
-            )
-            streams.append(("mic", mic_stream, mic_rate, mic_ch))
-            print(f"[AudioCapture] Microphone ready: {mic_dev['name']} ({mic_rate} Hz, {mic_ch} ch)")
-        except Exception as e:
-            print(f"[AudioCapture] Could not open Microphone: {e}")
+        for selection in (microphone_device, None) if microphone_device else (None,):
+            try:
+                mic_dev = _microphone_devices(p)[selection] if selection else p.get_default_input_device_info()
+                mic_rate = int(mic_dev["defaultSampleRate"])
+                mic_ch = max(1, min(2, int(mic_dev["maxInputChannels"])))
+                mic_stream = p.open(
+                    format=pyaudio.paInt16,
+                    channels=mic_ch,
+                    rate=mic_rate,
+                    input=True,
+                    input_device_index=mic_dev["index"],
+                    frames_per_buffer=1024,
+                )
+                streams.append(("mic", mic_stream, mic_rate, mic_ch))
+                print(f"[AudioCapture] Microphone ready: {mic_dev['name']} ({mic_rate} Hz, {mic_ch} ch)")
+                break
+            except Exception as e:
+                print(f"[AudioCapture] Could not open microphone {selection or 'default'}: {e}")
 
         return streams
+
+    @staticmethod
+    def _close_streams(p, streams):
+        if p is None:
+            return
+        for _, stream, _, _ in streams:
+            try:
+                stream.close()
+            except Exception:
+                pass
+        p.terminate()
 
     def _read_stream_16k(self, stream, orig_rate: int, channels: int) -> Tuple[np.ndarray, float]:
         """Reads all currently available frames from a stream without blocking and resamples to 16kHz mono."""
@@ -267,24 +321,15 @@ class AudioCapture:
         if not PYAUDIO_AVAILABLE or pyaudio is None:
             self.is_running = False
             return
-        try:
-            p = pyaudio.PyAudio()
-        except Exception as e:
-            print(f"[AudioCapture] Could not initialize PyAudio: {e}")
-            self.is_running = False
-            return
-
-        streams = self._open_streams(p)
-        if not streams:
-            print("[AudioCapture] No audio streams available! Text and screenshot modes remain active.")
-            p.terminate()
-            self.is_running = False
-            return
+        p = None
+        streams = []
+        applied_microphone = None
+        initialize_audio = True
 
         # Pre-roll buffer (~0.51 seconds before speech starts so first word isn't clipped)
         preroll_frames = deque(maxlen=17)
         silent_30ms = np.zeros(int(self.target_sample_rate * 0.03), dtype=np.int16)
-        has_loopback = any(kind == "loopback" for kind, _, _, _ in streams)
+        has_loopback = False
         post_roll_keep_frames = 5  # ~0.15s trailing buffer
 
         speaking = False
@@ -301,6 +346,44 @@ class AudioCapture:
 
         while self.is_running:
             time.sleep(0.03)  # 30ms tick (~33 FPS)
+
+            try:
+                refresh = self._microphone_refresh_requests.get_nowait()
+            except Empty:
+                refresh = None
+
+            desired_microphone = self.microphone_device
+            microphone_changed = desired_microphone != applied_microphone
+            if initialize_audio or refresh is not None or microphone_changed:
+                initialize_audio = False
+                applied_microphone = desired_microphone
+                # PortAudio enumerates devices when its last instance is reopened.
+                self._close_streams(p, streams)
+                p = None
+                streams = []
+                devices = None
+                try:
+                    p = pyaudio.PyAudio()
+                    if refresh is not None:
+                        devices = list(_microphone_devices(p))
+                except Exception as e:
+                    print(f"[AudioCapture] Could not refresh audio devices: {e}")
+                if refresh is not None:
+                    refresh.set_result(devices)
+                if p is not None:
+                    streams = self._open_streams(p, applied_microphone)
+                has_loopback = any(kind == "loopback" for kind, _, _, _ in streams)
+
+            if microphone_changed:
+                if speaking and self.on_speech_cancelled:
+                    self.on_speech_cancelled()
+                speaking = False
+                speech_frames = []
+                preroll_frames.clear()
+                silence_start_time = None
+                silence_frame_count = 0
+                peak_rms = 0.0
+                noise_floor = 35.0
 
             with self._target_lock:
                 desired_pid = self._target_pid
@@ -531,13 +614,7 @@ class AudioCapture:
 
         if active_proc_stream is not None:
             active_proc_stream.stop()
-        for _, st, _, _ in streams:
-            try:
-                st.stop_stream()
-                st.close()
-            except Exception:
-                pass
-        p.terminate()
+        self._close_streams(p, streams)
         print("[AudioCapture] Stopped successfully.")
 
     def _encode_to_wav(self, audio_16k_mono: np.ndarray) -> bytes:
