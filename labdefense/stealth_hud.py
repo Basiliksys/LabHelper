@@ -1492,14 +1492,21 @@ class StealthHUD(QtWidgets.QWidget):
         )
         if dialog.exec_() == QtWidgets.QDialog.Accepted:
             new_conf = dialog.get_values()
+            prev_lab_dir = (self.config.get("lab_directory") or "").strip()
+            prev_report = (self.config.get("report_file") or "").strip()
+            config_changed = any(self.config.get(k) != v for k, v in new_conf.items())
+            context_paths_changed = (
+                (new_conf.get("lab_directory") or "").strip() != prev_lab_dir
+                or (new_conf.get("report_file") or "").strip() != prev_report
+            )
             self.config.update(new_conf)
             if not self.config["show_hover_tooltips"]:
                 QtWidgets.QToolTip.hideText()
             self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
             self.update_status(self._last_status_text, self._last_status_color)
-            if self.on_save_config:
+            if config_changed and self.on_save_config:
                 self.on_save_config(self.config)
-            if self.on_reload_context:
+            if context_paths_changed and self.on_reload_context:
                 summary = html.escape(self.on_reload_context())
                 self.append_info(f"<div style='color: #8b949e; font-size: 11px; margin-bottom: 4px;'>{summary}</div>")
 

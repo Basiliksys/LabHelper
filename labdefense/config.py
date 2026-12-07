@@ -57,7 +57,7 @@ if load_dotenv is not None:
 
 KEYRING_SERVICE = "LabDefenseCopilot"
 KEYRING_USERNAME = "gemini_api_key"
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 GITHUB_REPO = "Basiliksys/LabHelper"
 
 SUPPORTED_MODELS = {

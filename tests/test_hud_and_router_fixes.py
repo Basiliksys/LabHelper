@@ -112,3 +112,57 @@ def test_context_loader_reads_pdf_text_with_pypdf(tmp_path: Path):
         text = loader._read_pdf_text(pdf_path)
 
     assert "Lab report content line 1" in text
+
+
+def test_open_settings_skips_context_reload_when_paths_unchanged():
+    _ensure_qapp()
+    on_save = MagicMock()
+    on_reload = MagicMock(return_value="Контекст: 1 файлів")
+    base_conf = {
+        "stealth_mode": False,
+        "gemini_model": "gemini-3.5-flash-lite",
+        "lab_directory": "C:/lab1",
+        "report_file": "C:/lab1/rep.pdf",
+        "show_hover_tooltips": True,
+    }
+    hud = StealthHUD(dict(base_conf), on_save_config=on_save, on_reload_context=on_reload)
+    try:
+        # 1. Identical values -> neither save nor reload
+        fake_dlg = MagicMock()
+        fake_dlg.exec_.return_value = QtWidgets.QDialog.Accepted
+        fake_dlg.get_values.return_value = {
+            "gemini_model": "gemini-3.5-flash-lite",
+            "lab_directory": "C:/lab1",
+            "report_file": "C:/lab1/rep.pdf",
+            "show_hover_tooltips": True,
+        }
+        with patch("labdefense.stealth_hud.SettingsDialog", return_value=fake_dlg):
+            hud._open_settings()
+        on_save.assert_not_called()
+        on_reload.assert_not_called()
+
+        # 2. Only model changed -> save called, reload NOT called
+        fake_dlg.get_values.return_value = {
+            "gemini_model": "gemini-3.6-flash",
+            "lab_directory": "C:/lab1",
+            "report_file": "C:/lab1/rep.pdf",
+            "show_hover_tooltips": True,
+        }
+        with patch("labdefense.stealth_hud.SettingsDialog", return_value=fake_dlg):
+            hud._open_settings()
+        assert on_save.call_count == 1
+        on_reload.assert_not_called()
+
+        # 3. Report path changed -> both save and reload called
+        fake_dlg.get_values.return_value = {
+            "gemini_model": "gemini-3.6-flash",
+            "lab_directory": "C:/lab1",
+            "report_file": "C:/lab1/rep2.pdf",
+            "show_hover_tooltips": True,
+        }
+        with patch("labdefense.stealth_hud.SettingsDialog", return_value=fake_dlg):
+            hud._open_settings()
+        assert on_save.call_count == 2
+        assert on_reload.call_count == 1
+    finally:
+        hud.close()

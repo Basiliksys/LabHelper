@@ -38,6 +38,9 @@ def build_live_connect_config(
         "context_window_compression": types.ContextWindowCompressionConfig(
             sliding_window=types.SlidingWindow()
         ),
+        "realtime_input_config": types.RealtimeInputConfig(
+            activity_handling=types.ActivityHandling.NO_INTERRUPTION
+        ),
     }
 
     cleaned_instruction = (system_instruction or "").strip()
@@ -438,7 +441,10 @@ class LiveSessionManager:
                         self.on_interim_transcript(ev.final_input_text.strip())
 
                     if ev.interrupted:
+                        partial_out = current_output.strip()
                         current_output = ""
+                        if partial_out and self.on_live_answer_done:
+                            self.on_live_answer_done(partial_out)
 
                     if ev.output_text:
                         current_output += ev.output_text
