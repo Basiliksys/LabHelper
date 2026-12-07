@@ -1,7 +1,9 @@
 import os
 import sys
 import json
+import shutil
 from pathlib import Path
+from typing import Optional
 
 try:
     from dotenv import load_dotenv, set_key as dotenv_set_key
@@ -18,13 +20,35 @@ except ImportError:
 
 
 def _get_base_dir() -> Path:
-    """Returns executable directory when frozen (PyInstaller), or repository root otherwise."""
+    """Returns %APPDATA%\\LabDefense when frozen (.exe), or repository root when running from source."""
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / "LabDefense"
+        return Path.home() / "AppData" / "Roaming" / "LabDefense"
     return Path(__file__).resolve().parent.parent
 
 
+def _migrate_legacy_exe_files(target_dir: Path, exe_dir: Optional[Path] = None):
+    """One-time copy of config.json / model_stats.json / .env from legacy exe folder to %APPDATA%\\LabDefense."""
+    src_dir = exe_dir if exe_dir is not None else Path(sys.executable).resolve().parent
+    if src_dir.resolve() == target_dir.resolve():
+        return
+    for fname in ("config.json", "model_stats.json", ".env"):
+        src = src_dir / fname
+        dst = target_dir / fname
+        if src.exists() and not dst.exists():
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            except Exception as e:
+                print(f"[Config] Migration warning for {fname}: {e}")
+
+
 BASE_DIR = _get_base_dir()
+if getattr(sys, "frozen", False):
+    _migrate_legacy_exe_files(BASE_DIR)
+
 CONFIG_FILE = BASE_DIR / "config.json"
 ENV_FILE = BASE_DIR / ".env"
 
@@ -33,7 +57,7 @@ if load_dotenv is not None:
 
 KEYRING_SERVICE = "LabDefenseCopilot"
 KEYRING_USERNAME = "gemini_api_key"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 GITHUB_REPO = "Basiliksys/LabHelper"
 
 SUPPORTED_MODELS = {
@@ -102,6 +126,7 @@ def set_stored_api_key(api_key: str) -> bool:
 
     # Fallback: write to .env (never to config.json)
     try:
+        ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         os.environ["GEMINI_API_KEY"] = cleaned
         if dotenv_set_key is not None:
             if not ENV_FILE.exists():
@@ -258,6 +283,7 @@ def load_config() -> dict:
 
 def _write_config_file(config: dict):
     """Writes config to config.json with gemini_api_key stripped."""
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     sanitized = {k: v for k, v in config.items() if k != "gemini_api_key"}
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(sanitized, f, indent=4, ensure_ascii=False)

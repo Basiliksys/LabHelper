@@ -82,8 +82,8 @@ flowchart LR
 
 ### Варіант 1: Завантажити `.exe` (Рекомендовано)
 1. Завантажте `LabDefense.exe` зі сторінки [останнього релізу](https://github.com/Basiliksys/LabHelper/releases/latest).
-2. Покладіть `LabDefense.exe` в окрему папку та запустіть (встановлювати Python не потрібно).
-3. Файли `config.json` та `model_stats.json` створюються поруч із `LabDefense.exe`, а Gemini API-ключ безпечно зберігається у Windows Credential Manager.
+2. Покладіть `LabDefense.exe` у будь-яку зручну папку (Робочий стіл, Завантаження тощо) та запустіть (встановлювати Python не потрібно).
+3. Файли `config.json` та `model_stats.json` зберігаються у `%APPDATA%\LabDefense\` (папка запуску залишається чистою), а Gemini API-ключ безпечно зберігається у Windows Credential Manager.
 
 ### Варіант 2: Запуск із вихідного коду
 
