@@ -10,6 +10,7 @@ if _PROJECT_ROOT not in sys.path:
 from google import genai
 from google.genai import types
 
+from labdefense.dropdown import Dropdown
 from labdefense.stealth_hud import apply_window_stealth
 
 
@@ -41,10 +42,24 @@ class FirstRunWizard(QtWidgets.QDialog):
                 padding: 6px 8px;
                 font-size: 12px;
             }
-            QComboBox QAbstractItemView {
-                background-color: #222733;
-                color: white;
-                selection-background-color: #2563eb;
+            QListView#dropdownList {
+                background-color: #191e28;
+                color: #e2e8f0;
+                border: 1px solid #3b4456;
+                outline: none;
+                border-radius: 6px;
+                padding: 3px;
+            }
+            QListView#dropdownList::item {
+                padding: 6px;
+                min-height: 20px;
+            }
+            QListView#dropdownList::item:hover {
+                background: #232d3c;
+            }
+            QListView#dropdownList::item:selected {
+                color: #f1f5ff;
+                background: #253d5f;
             }
             QPushButton {
                 background: #2563eb;
@@ -111,7 +126,7 @@ class FirstRunWizard(QtWidgets.QDialog):
 
         # 3. Starting Mode
         layout.addWidget(QtWidgets.QLabel("3. Стартовий режим роботи:"))
-        self.combo_mode = QtWidgets.QComboBox()
+        self.combo_mode = Dropdown()
         self.combo_mode.addItem("🎤 Суфлер (захист лабораторної за кодом і звітом)", "defense")
         self.combo_mode.addItem("🎙 Дубляж (усна підказка без файлів — іспит / співбесіда)", "dub")
         self.combo_mode.addItem("💬 Чат (детальний AI-асистент)", "chat")

@@ -2,6 +2,7 @@ import re
 import sys
 import html
 import ctypes
+import threading
 from pathlib import Path
 from PyQt5 import QtCore, QtGui, QtWidgets
 from typing import Callable, Optional
@@ -1059,6 +1060,9 @@ class StealthHUD(QtWidgets.QWidget):
     def set_update_progress(self, text: str):
         self.update_label.setText(text)
         self.update_banner.setVisible(True)
+        if text.strip().lower().startswith("помилка") and self._pending_release is not None:
+            self.btn_install_update.setEnabled(True)
+            self.btn_install_update.setText("Повторити")
 
     def _handle_install_update(self):
         if self._pending_release is None:
@@ -1076,6 +1080,9 @@ class StealthHUD(QtWidgets.QWidget):
         if self._resize_save_timer.isActive():
             self._resize_save_timer.stop()
             self._persist_window_size()
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
         if self.on_close_app:
             self.on_close_app()
         event.accept()
@@ -1350,12 +1357,21 @@ class StealthHUD(QtWidgets.QWidget):
 
     def _format_inline_styles(self, safe_line: str) -> str:
         safe_line = self._clean_inline_latex(safe_line)
+        code_spans: list[str] = []
+
+        def _stash_code(match: re.Match) -> str:
+            idx = len(code_spans)
+            code_spans.append(
+                "<span style='background: #1e2430; color: #79c0ff; padding: 1px 4px; "
+                f"font-family: Consolas, monospace;'>{match.group(1)}</span>"
+            )
+            return f"\x00CODE{idx}\x00"
+
+        safe_line = re.sub(r"`([^`]+)`", _stash_code, safe_line)
         safe_line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe_line)
-        safe_line = re.sub(
-            r"`([^`]+)`",
-            r"<span style='background: #1e2430; color: #79c0ff; padding: 1px 4px; font-family: Consolas, monospace;'>\1</span>",
-            safe_line
-        )
+        safe_line = re.sub(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)", r"<i>\1</i>", safe_line)
+        for idx, span in enumerate(code_spans):
+            safe_line = safe_line.replace(f"\x00CODE{idx}\x00", span)
         return safe_line
 
     def _render_code_block_html(self, raw_code_lines: list[str], register_copy: bool) -> str:
@@ -1489,6 +1505,8 @@ class StealthHUD(QtWidgets.QWidget):
 
 
 class SettingsDialog(QtWidgets.QDialog):
+    _signal_update_check_done = QtCore.pyqtSignal(object)
+
     def __init__(
         self, config: dict, parent=None,
         on_reset_stats: Optional[Callable[[], None]] = None,
@@ -1504,11 +1522,38 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setWindowTitle("Налаштування LabDefense")
         self.setWindowFlags(QtCore.Qt.Dialog | QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
         self.dragPosition = None
-        self.resize(500, 640)
+        screen = QtWidgets.QApplication.primaryScreen()
+        avail_h = screen.availableGeometry().height() if screen is not None else 800
+        self.resize(520, min(700, max(500, avail_h - 80)))
         self.setStyleSheet("""
             QDialog {
                 background-color: #14161c;
                 color: #e0e6ed;
+            }
+            QScrollArea {
+                background: transparent;
+                border: none;
+            }
+            QScrollArea > QWidget > QWidget {
+                background: transparent;
+            }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 6px;
+                margin: 2px 0;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(148, 163, 184, 70);
+                border-radius: 3px;
+                min-height: 24px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(148, 163, 184, 120);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                height: 0px;
+                background: transparent;
             }
             QLabel {
                 color: #cfd8dc;
@@ -1554,9 +1599,9 @@ class SettingsDialog(QtWidgets.QDialog):
             }
         """)
 
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(9)
+        outer_layout = QtWidgets.QVBoxLayout(self)
+        outer_layout.setContentsMargins(12, 10, 12, 12)
+        outer_layout.setSpacing(8)
 
         header = QtWidgets.QHBoxLayout()
         indicator = QtWidgets.QLabel("●")
@@ -1573,7 +1618,15 @@ class SettingsDialog(QtWidgets.QDialog):
         header.addWidget(subtitle)
         header.addStretch()
         header.addWidget(closeButton)
-        layout.addLayout(header)
+        outer_layout.addLayout(header)
+
+        scroll = QtWidgets.QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll_content = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(scroll_content)
+        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setSpacing(9)
 
         layout.addWidget(QtWidgets.QLabel("Gemini API Key:"))
         self.input_key = QtWidgets.QLineEdit(config.get("gemini_api_key", ""))
@@ -1706,13 +1759,17 @@ class SettingsDialog(QtWidgets.QDialog):
         self._refresh_profile_combo()
 
         layout.addStretch()
+        scroll.setWidget(scroll_content)
+        outer_layout.addWidget(scroll, 1)
 
         btns = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
         )
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
-        layout.addWidget(btns)
+        outer_layout.addWidget(btns)
+
+        self._signal_update_check_done.connect(self._on_update_check_done)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1818,8 +1875,21 @@ class SettingsDialog(QtWidgets.QDialog):
     def _handle_check_update(self):
         self.btn_check_update.setEnabled(False)
         self.btn_check_update.setText("Перевірка...")
-        QtWidgets.QApplication.processEvents()
-        rel = check_for_update()
+
+        def _worker():
+            try:
+                rel = check_for_update()
+            except Exception:
+                rel = None
+            try:
+                self._signal_update_check_done.emit(rel)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @QtCore.pyqtSlot(object)
+    def _on_update_check_done(self, rel):
         self.btn_check_update.setEnabled(True)
         if rel is not None:
             self.btn_check_update.setText(f"Доступна {rel.tag} ✓")

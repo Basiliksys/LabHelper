@@ -7,6 +7,7 @@ hidden_imports = [
     "dotenv",
     "docx",
     "PIL",
+    "pypdf",
 ]
 hidden_imports += collect_submodules("keyring.backends")
 for _pkg in ("win32ctypes", "proctap"):

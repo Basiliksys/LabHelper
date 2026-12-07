@@ -54,35 +54,41 @@ class ModelRouter:
         self.hedge_delay_sec: Optional[float] = None
         self.auto_rank_models = bool(auto_rank_models)
         self.stats = stats
+        self._client_lock = threading.Lock()
         self._reset_client()
 
-    def _reset_client(self):
-        """Safely closes existing client connection pool and creates a fresh instance."""
-        if self.client is not None:
-            try:
-                self.client.close()
-            except Exception:
-                pass
+    def _reset_client(self, close_existing: bool = True):
+        """Creates a fresh Gemini client; optionally closes the old pool when not shared by hedged threads."""
+        with self._client_lock:
+            old_client = self.client
             self.client = None
+            if close_existing and old_client is not None:
+                try:
+                    old_client.close()
+                except Exception:
+                    pass
 
-        if self.api_key:
-            try:
-                # 10s timeout + attempts=1 disables SDK's hidden 5x exponential retry so fallback switches immediately
-                self.client = genai.Client(
-                    api_key=self.api_key,
-                    http_options=types.HttpOptions(
-                        timeout=10000,
-                        retry_options=types.HttpRetryOptions(attempts=1),
-                    ),
-                )
-            except Exception as e:
-                print(f"[ModelRouter] Error initializing Gemini client: {e}")
-                self.client = None
+            if self.api_key:
+                try:
+                    # 10s timeout + attempts=1 disables SDK's hidden 5x exponential retry so fallback switches immediately
+                    self.client = genai.Client(
+                        api_key=self.api_key,
+                        http_options=types.HttpOptions(
+                            timeout=10000,
+                            retry_options=types.HttpRetryOptions(attempts=1),
+                        ),
+                    )
+                except Exception as e:
+                    print(f"[ModelRouter] Error initializing Gemini client: {e}")
+                    self.client = None
 
     def _get_client(self) -> Optional[genai.Client]:
-        if self.client is None and self.api_key:
-            self._reset_client()
-        return self.client
+        with self._client_lock:
+            if self.client is not None or not self.api_key:
+                return self.client
+        self._reset_client()
+        with self._client_lock:
+            return self.client
 
     def update_key(self, new_key: str):
         cleaned = new_key.strip() if new_key else ""
@@ -323,7 +329,7 @@ class ModelRouter:
 
                 if err_kind == "socket":
                     if allow_client_reset or (accumulated and is_winner(worker_id)):
-                        self._reset_client()
+                        self._reset_client(close_existing=False)
                     if attempt == 0:
                         attempt += 1
                         continue
