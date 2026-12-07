@@ -57,7 +57,7 @@ if load_dotenv is not None:
 
 KEYRING_SERVICE = "LabDefenseCopilot"
 KEYRING_USERNAME = "gemini_api_key"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 GITHUB_REPO = "Basiliksys/LabHelper"
 
 SUPPORTED_MODELS = {
@@ -158,6 +158,8 @@ DEFAULT_CONFIG = {
     "stealth_mode": True,
     "always_on_top": True,
     "auto_start_listening": False,
+    "show_hover_tooltips": True,
+    "microphone_device": None,
     "check_updates_on_startup": True,
     "auto_rank_models": True,
     "two_tier_answers": True,
@@ -267,6 +269,18 @@ def load_config() -> dict:
     config["vad_max_speech_duration"] = max(15.0, min(120.0, max_speech))
     config["always_on_top"] = bool(config.get("always_on_top", True))
     config["auto_start_listening"] = bool(config.get("auto_start_listening", False))
+    config["show_hover_tooltips"] = bool(config.get("show_hover_tooltips", True))
+    microphone_device = config.get("microphone_device")
+    if isinstance(microphone_device, str):
+        label, separator, ordinal = microphone_device.rpartition(" #")
+        if not (separator and ordinal.isdecimal()):
+            label = microphone_device
+        if label.endswith(" (Windows WASAPI)"):
+            config["microphone_device"] = microphone_device
+        else:
+            config["microphone_device"] = None
+    else:
+        config["microphone_device"] = None
     config["check_updates_on_startup"] = bool(config.get("check_updates_on_startup", True))
     try:
         font_size = int(config.get("hud_font_size", 13))

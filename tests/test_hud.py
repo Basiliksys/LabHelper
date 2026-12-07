@@ -12,6 +12,82 @@ def _get_app():
     return _QAPP
 
 
+def test_hover_tooltips_follow_saved_setting_and_stealth(monkeypatch):
+    app = _get_app()
+    saved = []
+    hud = StealthHUD(config={"stealth_mode": False}, on_save_config=lambda config: saved.append(dict(config)))
+    monkeypatch.setattr(hud, "_apply_stealth_mode", lambda: None)
+    settings = SettingsDialog(hud.config, hud)
+
+    class HoverTarget(QtWidgets.QWidget):
+        def event(self, event):
+            if event.type() == QtCore.QEvent.ToolTip:
+                event.ignore()
+                return True
+            return super().event(event)
+
+    def tooltip_is_blocked(widget):
+        event = QtGui.QHelpEvent(QtCore.QEvent.ToolTip, QtCore.QPoint(), QtCore.QPoint())
+        app.sendEvent(widget, event)
+        return event.isAccepted()
+
+    targets = [HoverTarget(hud), HoverTarget(settings)]
+    try:
+        assert settings.check_hover_tooltips.isChecked()
+        assert not any(map(tooltip_is_blocked, targets))
+
+        def reject(dialog):
+            dialog.check_hover_tooltips.setChecked(False)
+            return QtWidgets.QDialog.Rejected
+
+        monkeypatch.setattr(SettingsDialog, "exec_", reject)
+        hud._open_settings()
+        assert not saved
+        assert not any(map(tooltip_is_blocked, targets))
+
+        def accept(dialog):
+            dialog.check_hover_tooltips.setChecked(False)
+            return QtWidgets.QDialog.Accepted
+
+        monkeypatch.setattr(SettingsDialog, "exec_", accept)
+        hud._open_settings()
+        assert saved[-1]["show_hover_tooltips"] is False
+        assert all(map(tooltip_is_blocked, targets))
+
+        hud.config["show_hover_tooltips"] = True
+        hud._toggle_stealth_mode()
+        assert all(map(tooltip_is_blocked, targets))
+        hud._toggle_stealth_mode()
+        assert not any(map(tooltip_is_blocked, targets))
+    finally:
+        app.removeEventFilter(hud)
+
+
+def test_microphone_dropdown_refreshes_on_each_open_and_retains_selection():
+    app = _get_app()
+    microphones = ["USB (WASAPI)"]
+    dialog = SettingsDialog(
+        {"stealth_mode": False, "microphone_device": microphones[0]},
+        on_list_microphones=lambda: list(microphones),
+    )
+    try:
+        dialog.show()
+        app.processEvents()
+        combo = dialog.combo_microphone
+        combo.showPopup()
+        assert combo.currentData() == "USB (WASAPI)"
+        combo.hidePopup()
+
+        microphones[:] = ["Headset (WASAPI)"]
+        combo.showPopup()
+        assert combo.listView.isVisible()
+        assert "недоступний" in combo.currentText()
+        combo.selectIndex(combo.model().index(combo.findData(microphones[0]), 0))
+        assert dialog.get_values()["microphone_device"] == microphones[0]
+    finally:
+        dialog.close()
+
+
 def test_settings_dropdown_is_child_and_closes_with_dialog():
     app = _get_app()
     dialog = SettingsDialog({"stealth_mode": False})
@@ -126,7 +202,7 @@ def test_settings_dialog_profiles_and_auto_rank():
 
 def test_hud_collapse_pin_wait_mode_and_dictation():
     _get_app()
-    cfg = load_config()
+    cfg = {"always_on_top": True, "vad_wait_mode": "fast", "auto_start_listening": False}
     wait_modes = []
     dictation_states = []
     hud = StealthHUD(
