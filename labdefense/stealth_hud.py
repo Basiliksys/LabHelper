@@ -603,6 +603,39 @@ class StealthHUD(QtWidgets.QWidget):
         container_layout.addWidget(self.body_widget)
         main_layout.addWidget(self.container)
 
+        for _btn in (
+            self.stealth_badge,
+            self.btn_live,
+            self.btn_font_down,
+            self.btn_font_up,
+            self.btn_source,
+            self.combo_app,
+            self.btn_wait_mode,
+            self.btn_force,
+            self.btn_listen,
+            self.btn_clear,
+            self.btn_settings,
+            self.btn_pin,
+            self.btn_collapse,
+            self.btn_close,
+            self.btn_mode,
+            self.btn_quick_questions,
+            self.btn_quick_summary,
+            self.btn_review,
+            self.btn_clipboard,
+            self.btn_screen,
+            self.btn_refresh,
+            self.btn_dictate,
+            self.btn_send,
+            self.btn_install_update,
+            self.btn_dismiss_update,
+        ):
+            _btn.setFocusPolicy(QtCore.Qt.NoFocus)
+
+        self.installEventFilter(self)
+        self.input_field.installEventFilter(self)
+        self.text_display.installEventFilter(self)
+
         self._update_mode_ui()
         if self.is_listening:
             self.update_status("Слухаю", "#00e676")
@@ -627,6 +660,17 @@ class StealthHUD(QtWidgets.QWidget):
         self.signal_target_app_lost.connect(self._on_target_app_lost_slot)
         self.signal_update_available.connect(self.show_update_available)
         self.signal_update_status.connect(self.set_update_progress)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.KeyPress:
+            mods = event.modifiers()
+            if (
+                event.key() == QtCore.Qt.Key_Space
+                and (mods & QtCore.Qt.ControlModifier)
+                and (mods & QtCore.Qt.ShiftModifier)
+            ):
+                return True
+        return super().eventFilter(watched, event)
 
     def _apply_display_font_size(self):
         self.text_display.setStyleSheet(f"""

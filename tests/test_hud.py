@@ -1,4 +1,4 @@
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from labdefense.config import load_config
 from labdefense.stealth_hud import SettingsDialog, StealthHUD
@@ -201,4 +201,49 @@ def test_hud_collapse_pin_wait_mode_and_dictation():
     hud.show_update_available(rel)
     assert hud.update_banner.isVisible() is True
     assert "v9.9.9" in hud.update_label.text()
+    hud.close()
+
+
+def test_hud_toolbar_buttons_ignore_space_shortcut():
+    app = _get_app()
+    cfg = load_config()
+    hud = StealthHUD(config=cfg)
+    hud.show()
+    app.processEvents()
+
+    for btn in (
+        hud.btn_wait_mode,
+        hud.btn_listen,
+        hud.btn_source,
+        hud.combo_app,
+        hud.btn_live,
+        hud.btn_force,
+        hud.btn_clear,
+        hud.btn_mode,
+    ):
+        assert btn.focusPolicy() == QtCore.Qt.NoFocus
+
+    orig_wait = hud.wait_mode
+    orig_listen = hud.is_listening
+    orig_source = hud.audio_source
+
+    hud.btn_wait_mode.click()
+    assert hud.wait_mode != orig_wait
+    after_click_wait = hud.wait_mode
+
+    # Sending Ctrl+Shift+Space to the window or input_field must not trigger any toolbar button
+    hud.input_field.setFocus()
+    ev = QtGui.QKeyEvent(
+        QtCore.QEvent.KeyPress,
+        QtCore.Qt.Key_Space,
+        QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier,
+        " ",
+    )
+    app.sendEvent(hud.input_field, ev)
+    app.processEvents()
+
+    assert hud.wait_mode == after_click_wait
+    assert hud.is_listening == orig_listen
+    assert hud.audio_source == orig_source
+    assert hud.input_field.text() == ""
     hud.close()
