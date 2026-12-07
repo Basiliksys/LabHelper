@@ -21,7 +21,7 @@ except ImportError as e:
 
 def _microphone_devices(p: Any) -> dict[str, dict]:
     devices = {}
-    for device in p.get_device_info_generator():
+    for device in p.get_device_info_generator_by_host_api(host_api_type=pyaudio.paWASAPI):
         if device["maxInputChannels"] <= 0 or device.get("isLoopbackDevice"):
             continue
         host = p.get_host_api_info_by_index(device["hostApi"])["name"]

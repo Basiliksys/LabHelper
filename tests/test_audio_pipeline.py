@@ -25,11 +25,15 @@ def test_microphone_capture_resolves_current_index_and_falls_back(monkeypatch):
         opened.append(index)
         return object()
 
-    monkeypatch.setattr(audio_capture, "pyaudio", SimpleNamespace(paInt16=8))
+    def wasapi_devices(*, host_api_type):
+        assert host_api_type == 13
+        return iter([usb, loopback])
+
+    monkeypatch.setattr(audio_capture, "pyaudio", SimpleNamespace(paInt16=8, paWASAPI=13))
     backend = SimpleNamespace(
         get_default_wasapi_loopback=lambda: loopback,
         get_default_input_device_info=lambda: default,
-        get_device_info_generator=lambda: iter([usb, loopback]),
+        get_device_info_generator_by_host_api=wasapi_devices,
         get_host_api_info_by_index=lambda _: {"name": "WASAPI"},
         open=open_stream,
     )
