@@ -175,27 +175,25 @@ def apply_windows_exe_update(
     bat_path = Path(tempfile.gettempdir()) / f"labdefense_update_{proc_pid}.bat"
     script = (
         "@echo off\r\n"
+        "chcp 65001 >NUL\r\n"
         "setlocal\r\n"
-        "for /L %%i in (1,1,20) do (\r\n"
-        f'    tasklist /FI "PID eq {proc_pid}" 2>NUL | find "{proc_pid}" >NUL\r\n'
-        "    if errorlevel 1 goto replace\r\n"
-        "    timeout /t 1 /nobreak >NUL\r\n"
-        ")\r\n"
-        ":replace\r\n"
-        f'move /Y "{new_exe}" "{target_exe}" >NUL 2>&1\r\n'
-        "if errorlevel 1 (\r\n"
-        "    timeout /t 1 /nobreak >NUL\r\n"
+        "for /L %%i in (1,1,30) do (\r\n"
+        "    ping -n 2 127.0.0.1 >NUL\r\n"
         f'    move /Y "{new_exe}" "{target_exe}" >NUL 2>&1\r\n'
+        "    if not errorlevel 1 goto launch\r\n"
         ")\r\n"
+        ":launch\r\n"
         f'start "" "{target_exe}"\r\n'
         'del "%~f0"\r\n'
     )
     bat_path.write_text(script, encoding="utf-8")
 
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI_", "_MEIPASS"))}
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen(
         ["cmd", "/c", str(bat_path)],
         creationflags=creation_flags,
+        env=clean_env,
         close_fds=True,
     )
     return True

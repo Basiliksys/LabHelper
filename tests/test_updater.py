@@ -79,3 +79,39 @@ def test_download_update_validates_mz_header(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         updater.download_update(rel, bad_dest)
     assert not bad_dest.exists()
+
+
+def test_apply_windows_exe_update_generates_safe_script_and_clean_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("_PYI_APPLICATION_HOME_DIR", "C:/temp/_MEI123")
+    monkeypatch.setenv("_MEIPASS2", "C:/temp/_MEI123")
+
+    captured = {}
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(updater.subprocess, "Popen", fake_popen)
+
+    current_exe = tmp_path / "LabDefense.exe"
+    new_exe = tmp_path / "LabDefense.exe.new"
+    current_exe.write_bytes(b"MZold")
+    new_exe.write_bytes(b"MZnew")
+
+    ok = updater.apply_windows_exe_update(new_exe, current_exe_path=current_exe, pid=424242)
+    assert ok is True
+    assert captured["cmd"][:2] == ["cmd", "/c"]
+    bat_path = Path(captured["cmd"][2])
+    assert bat_path.exists()
+    script_text = bat_path.read_text(encoding="utf-8")
+    bat_path.unlink()
+
+    assert "chcp 65001" in script_text
+    assert "ping -n 2 127.0.0.1" in script_text
+    assert "move /Y" in script_text
+    assert "timeout" not in script_text
+
+    env = captured["kwargs"]["env"]
+    assert "_PYI_APPLICATION_HOME_DIR" not in env
+    assert "_MEIPASS2" not in env
