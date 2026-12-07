@@ -150,6 +150,11 @@ class AIAssistant:
             if self._active_gen_id == gen_id:
                 self._high_priority_active = False
 
+    @property
+    def is_high_priority_active(self) -> bool:
+        with self._gen_lock:
+            return self._high_priority_active
+
     def _is_cancelled(self, gen_id: Optional[int]) -> bool:
         if gen_id is None:
             return False

@@ -76,3 +76,15 @@ def test_transcribe_audio_returns_text_without_mutating_history():
     assert text == "Що таке поліморфізм?"
     assert list(a.history) == ["Попередня відповідь"]
     assert a.transcribe_audio(b"") == ""
+
+
+def test_high_priority_flag_lifecycle():
+    a = make_assistant(
+        "gemini-3.5-flash-lite",
+        lambda m, cfg, calls: iter([FakeChunk("Ок")]),
+    )
+    assert a.is_high_priority_active is False
+    gen_id = a._begin_generation(high_priority=True)
+    assert a.is_high_priority_active is True
+    a._finish_generation(gen_id)
+    assert a.is_high_priority_active is False

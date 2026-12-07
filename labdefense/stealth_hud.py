@@ -163,6 +163,11 @@ class StealthHUD(QtWidgets.QWidget):
         self._resize_save_timer.setSingleShot(True)
         self._resize_save_timer.timeout.connect(self._persist_window_size)
 
+        self._pending_stream_markdown: Optional[str] = None
+        self._stream_render_timer = QtCore.QTimer(self)
+        self._stream_render_timer.setSingleShot(True)
+        self._stream_render_timer.timeout.connect(self._flush_stream_chunk)
+
         self._init_ui()
         self._connect_signals()
         QtWidgets.QApplication.instance().installEventFilter(self)
@@ -1245,6 +1250,8 @@ class StealthHUD(QtWidgets.QWidget):
 
     @QtCore.pyqtSlot()
     def clear_content(self):
+        self._stream_render_timer.stop()
+        self._pending_stream_markdown = None
         self._completed_html = ""
         self._copied_code_blocks.clear()
         self._copied_answers.clear()
@@ -1274,7 +1281,16 @@ class StealthHUD(QtWidgets.QWidget):
 
     @QtCore.pyqtSlot(str)
     def display_stream_chunk(self, partial_markdown: str):
-        html_block = self._format_markdown_to_html(partial_markdown, register_copy=False)
+        self._pending_stream_markdown = partial_markdown
+        if not self._stream_render_timer.isActive():
+            self._stream_render_timer.start(50)
+
+    def _flush_stream_chunk(self):
+        if self._pending_stream_markdown is None:
+            return
+        partial = self._pending_stream_markdown
+        self._pending_stream_markdown = None
+        html_block = self._format_markdown_to_html(partial, register_copy=False)
         self.text_display.setHtml(self._completed_html + html_block)
         self.text_display.verticalScrollBar().setValue(
             self.text_display.verticalScrollBar().maximum()
@@ -1282,6 +1298,8 @@ class StealthHUD(QtWidgets.QWidget):
 
     @QtCore.pyqtSlot(str)
     def display_answer(self, markdown_text: str):
+        self._stream_render_timer.stop()
+        self._pending_stream_markdown = None
         cleaned = markdown_text.strip()
         if cleaned in ("[SKIP]", "[CANCELLED]"):
             self.text_display.setHtml(self._completed_html)

@@ -365,6 +365,8 @@ class LabDefenseApp:
             self.hud.signal_answer.emit(answer)
 
     def _on_speech_detected(self):
+        if self.ai.is_high_priority_active:
+            return
         self.hud.signal_status.emit("Запис...", "#ffaa00")
 
     def _on_speech_cancelled(self):
@@ -377,6 +379,8 @@ class LabDefenseApp:
         self.hud.signal_level.emit(rms)
 
     def _on_question_ready(self, wav_bytes: bytes):
+        if self.ai.is_high_priority_active:
+            return
         self.hud.signal_status.emit("Обробка...", "#b388ff")
         threading.Thread(target=self._process_audio_worker, args=(wav_bytes,), daemon=True).start()
 

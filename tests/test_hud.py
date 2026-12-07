@@ -323,3 +323,24 @@ def test_hud_toolbar_buttons_ignore_space_shortcut():
     assert hud.audio_source == orig_source
     assert hud.input_field.text() == ""
     hud.close()
+
+
+def test_hud_stream_throttling_and_final_answer():
+    _get_app()
+    cfg = load_config()
+    hud = StealthHUD(config=cfg)
+    hud.display_stream_chunk("Часткова відповідь 1")
+    hud.display_stream_chunk("Часткова відповідь 2")
+    assert hud._stream_render_timer.isActive() is True
+    assert hud._pending_stream_markdown == "Часткова відповідь 2"
+
+    hud._flush_stream_chunk()
+    assert hud._pending_stream_markdown is None
+    assert "Часткова відповідь 2" in hud.text_display.toHtml()
+
+    hud.display_stream_chunk("Ще не завершено")
+    hud.display_answer("Фінальна відповідь")
+    assert hud._stream_render_timer.isActive() is False
+    assert hud._pending_stream_markdown is None
+    assert "Фінальна відповідь" in hud.text_display.toHtml()
+    hud.close()

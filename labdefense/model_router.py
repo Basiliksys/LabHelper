@@ -12,7 +12,7 @@ from labdefense.config import normalize_model_name
 MODEL_CONFIGS: dict[str, Optional[str]] = {
     "gemini-3.5-flash-lite": "minimal",
     "gemini-3.6-flash": "minimal",
-    "gemini-3.5-flash": None,
+    "gemini-3.5-flash": "minimal",
     "gemini-3.8-flash": "low",
     "gemini-4-hydrogen": "low",
     "gemini-3.1-flash-lite": "minimal",
@@ -67,11 +67,11 @@ class ModelRouter:
 
         if self.api_key:
             try:
-                # 15s timeout + attempts=1 disables SDK's hidden 5x exponential retry so fallback switches immediately
+                # 10s timeout + attempts=1 disables SDK's hidden 5x exponential retry so fallback switches immediately
                 self.client = genai.Client(
                     api_key=self.api_key,
                     http_options=types.HttpOptions(
-                        timeout=15000,
+                        timeout=10000,
                         retry_options=types.HttpRetryOptions(attempts=1),
                     ),
                 )
@@ -322,7 +322,7 @@ class ModelRouter:
                     break
 
                 if err_kind == "socket":
-                    if allow_client_reset:
+                    if allow_client_reset or (accumulated and is_winner(worker_id)):
                         self._reset_client()
                     if attempt == 0:
                         attempt += 1
