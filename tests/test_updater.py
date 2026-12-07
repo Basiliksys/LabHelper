@@ -47,7 +47,7 @@ def test_check_for_update_returns_release_info(monkeypatch):
         }
     ).encode("utf-8")
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=5.0: _FakeResponse(payload))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, **kwargs: _FakeResponse(payload))
     rel = updater.check_for_update(current_version="1.1.1")
     assert rel is not None
     assert rel.version == "1.2.0"
@@ -67,7 +67,7 @@ def test_download_update_validates_mz_header(tmp_path, monkeypatch):
         exe_size=6,
     )
     progress = []
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=60.0: _FakeResponse(b"MZ1234"))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, **kwargs: _FakeResponse(b"MZ1234"))
     out = updater.download_update(rel, tmp_path / "LabDefense.exe.new", on_progress=progress.append)
     assert out.exists()
     assert out.read_bytes() == b"MZ1234"
@@ -75,7 +75,7 @@ def test_download_update_validates_mz_header(tmp_path, monkeypatch):
 
     # Invalid binary should be rejected and deleted
     bad_dest = tmp_path / "bad.exe"
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=60.0: _FakeResponse(b"<html>err</html>"))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, **kwargs: _FakeResponse(b"<html>err</html>"))
     with pytest.raises(ValueError):
         updater.download_update(rel, bad_dest)
     assert not bad_dest.exists()

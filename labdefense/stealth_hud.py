@@ -10,10 +10,11 @@ _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from labdefense.config import SUPPORTED_MODELS, LIVE_MODELS, normalize_model_name, upsert_lab_profile
+from labdefense.config import APP_VERSION, SUPPORTED_MODELS, LIVE_MODELS, normalize_model_name, upsert_lab_profile
 from labdefense.answer_parser import parse_answer, verify_code_reference
 from labdefense.dropdown import Dropdown
 from labdefense.process_audio import list_audio_apps
+from labdefense.updater import check_for_update
 
 # Win32 Constants for stealth screen sharing
 WDA_NONE = 0x00000000
@@ -81,6 +82,7 @@ class StealthHUD(QtWidgets.QWidget):
     signal_target_app_lost = QtCore.pyqtSignal(str)
     signal_update_available = QtCore.pyqtSignal(object)
     signal_update_status = QtCore.pyqtSignal(str)
+    signal_request_close = QtCore.pyqtSignal()
 
     def __init__(
         self,
@@ -660,6 +662,7 @@ class StealthHUD(QtWidgets.QWidget):
         self.signal_target_app_lost.connect(self._on_target_app_lost_slot)
         self.signal_update_available.connect(self.show_update_available)
         self.signal_update_status.connect(self.set_update_progress)
+        self.signal_request_close.connect(self.close)
 
     def eventFilter(self, watched, event):
         if event.type() == QtCore.QEvent.KeyPress:
@@ -1524,7 +1527,7 @@ class SettingsDialog(QtWidgets.QDialog):
         indicator.setStyleSheet("color: #00e676; font-size: 12px;")
         title = QtWidgets.QLabel("LabDefense")
         title.setStyleSheet("color: #e0e6ed; font-weight: bold; font-size: 12px;")
-        subtitle = QtWidgets.QLabel("Налаштування")
+        subtitle = QtWidgets.QLabel(f"Налаштування · v{APP_VERSION}")
         subtitle.setStyleSheet("color: #8da2b5; font-size: 11px;")
         closeButton = QtWidgets.QPushButton("×")
         closeButton.setStyleSheet(CLOSE_BUTTON_STYLE)
@@ -1639,10 +1642,15 @@ class SettingsDialog(QtWidgets.QDialog):
         stats_row.addWidget(self.btn_reset_stats)
         layout.addLayout(stats_row)
 
+        auto_start_row = QtWidgets.QHBoxLayout()
         self.check_auto_start = QtWidgets.QCheckBox("Автоматично починати слухати при запуску")
         self.check_auto_start.setChecked(bool(config.get("auto_start_listening", False)))
         self.check_auto_start.setStyleSheet("color: #cfd8dc; font-size: 12px;")
-        layout.addWidget(self.check_auto_start)
+        self.btn_check_update = QtWidgets.QPushButton("Перевірити оновлення")
+        self.btn_check_update.clicked.connect(self._handle_check_update)
+        auto_start_row.addWidget(self.check_auto_start, 1)
+        auto_start_row.addWidget(self.btn_check_update)
+        layout.addLayout(auto_start_row)
 
         self._refresh_profile_combo()
 
@@ -1739,6 +1747,20 @@ class SettingsDialog(QtWidgets.QDialog):
         if self.on_reset_stats:
             self.on_reset_stats()
         self.btn_reset_stats.setText("Скинуто ✓")
+
+    def _handle_check_update(self):
+        self.btn_check_update.setEnabled(False)
+        self.btn_check_update.setText("Перевірка...")
+        QtWidgets.QApplication.processEvents()
+        rel = check_for_update()
+        self.btn_check_update.setEnabled(True)
+        if rel is not None:
+            self.btn_check_update.setText(f"Доступна {rel.tag} ✓")
+            parent = self.parent()
+            if parent is not None and hasattr(parent, "show_update_available"):
+                parent.show_update_available(rel)
+        else:
+            self.btn_check_update.setText(f"Остання версія (v{APP_VERSION}) ✓")
 
     def get_values(self) -> dict:
         lab_dir = self.input_lab_dir.text().strip()

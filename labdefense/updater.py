@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -38,10 +39,19 @@ def is_newer_version(latest: str, current: str) -> bool:
     return a_pad > b_pad
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    """Returns an SSL context using certifi CA bundle when available (critical for frozen PyInstaller builds)."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def check_for_update(
     current_version: str = APP_VERSION,
     repo: str = GITHUB_REPO,
-    timeout: float = 5.0,
+    timeout: float = 10.0,
 ) -> Optional[ReleaseInfo]:
     """Checks GitHub Releases API for a newer version; returns ReleaseInfo or None."""
     api_url = f"https://api.github.com/repos/{repo}/releases/latest"
@@ -53,11 +63,12 @@ def check_for_update(
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
             if getattr(resp, "status", 200) != 200:
                 return None
             data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
+    except Exception as e:
+        print(f"[Updater] Update check failed: {e}")
         return None
 
     tag = (data.get("tag_name") or "").strip()
@@ -112,7 +123,7 @@ def download_update(
     last_pct = -1
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_build_ssl_context()) as resp:
             if total <= 0:
                 hdr_len = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
                 if hdr_len and str(hdr_len).isdigit():

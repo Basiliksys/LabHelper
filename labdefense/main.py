@@ -218,7 +218,7 @@ class LabDefenseApp:
             )
             self.hud.signal_update_status.emit("Перезапуск...")
             if apply_windows_exe_update(new_exe, current_exe_path=target_exe):
-                QtCore.QTimer.singleShot(0, self.hud.close)
+                self.hud.signal_request_close.emit()
         except Exception as e:
             self.hud.signal_update_status.emit(f"Помилка оновлення: {e}")
 
