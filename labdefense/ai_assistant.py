@@ -450,7 +450,11 @@ class AIAssistant:
             on_model_used=on_model_used,
         )
 
-    def transcribe_audio(self, audio_wav_bytes: bytes) -> str:
+    def transcribe_audio(
+        self,
+        audio_wav_bytes: bytes,
+        on_chunk: Optional[Callable[[str], None]] = None,
+    ) -> str:
         """Transcribes recorded WAV speech into plain text without modifying conversation history."""
         if not audio_wav_bytes or not self.api_key:
             return ""
@@ -469,6 +473,7 @@ class AIAssistant:
             text = self._stream_with_fallback(
                 contents=contents,
                 system_prompt=system_prompt,
+                on_chunk=on_chunk,
                 gen_id=None,
             )
             cleaned = (text or "").strip()

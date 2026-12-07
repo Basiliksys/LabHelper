@@ -136,13 +136,13 @@ def test_long_cooldown_on_404_and_free_tier_zero_quota():
         lambda m, cfg, calls: iter([FakeChunk("OK")]),
     )
     a.router._mark_model_cooldown(
-        "gemini-4-carbon",
+        "gemini-4-hydrogen",
         "switch_model",
         "429 RESOURCE_EXHAUSTED limit: 0 free_tier retryDelay: '60725s'",
     )
-    remaining_429 = a._model_cooldowns["gemini-4-carbon"] - time.monotonic()
+    remaining_429 = a._model_cooldowns["gemini-4-hydrogen"] - time.monotonic()
     assert remaining_429 >= 50000.0
-    assert "gemini-4-carbon" not in [m for m, _ in a._get_fallback_chain()]
+    assert "gemini-4-hydrogen" not in [m for m, _ in a._get_fallback_chain()]
 
     a.router._mark_model_cooldown(
         "gemini-4-argon",

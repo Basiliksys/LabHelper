@@ -16,7 +16,6 @@ MODEL_CONFIGS: dict[str, Optional[str]] = {
     "gemini-3.8-flash": "low",
     "gemini-4-hydrogen": "low",
     "gemini-3.1-flash-lite": "minimal",
-    "gemini-4-carbon": "low",
 }
 
 DEFAULT_FALLBACK_ORDER: list[str] = [
@@ -26,7 +25,6 @@ DEFAULT_FALLBACK_ORDER: list[str] = [
     "gemini-3.1-flash-lite",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
-    "gemini-4-carbon",
 ]
 
 # Keep backward-compatible symbol for callers/tests inspecting FALLBACK_MODELS
@@ -70,11 +68,11 @@ class ModelRouter:
 
             if self.api_key:
                 try:
-                    # 10s timeout + attempts=1 disables SDK's hidden 5x exponential retry so fallback switches immediately
+                    # 25s timeout + attempts=1 disables SDK's hidden 5x exponential retry while allowing large-context streams
                     self.client = genai.Client(
                         api_key=self.api_key,
                         http_options=types.HttpOptions(
-                            timeout=10000,
+                            timeout=25000,
                             retry_options=types.HttpRetryOptions(attempts=1),
                         ),
                     )
@@ -229,8 +227,6 @@ class ModelRouter:
         base = 2.5 if (len(system_prompt) > 20000 or has_heavy_media) else 1.5
         if idx >= 1:
             base = min(base, 1.2)
-        if model == "gemini-4-carbon":
-            return max(base, 3.5)
         return base
 
     def _run_single_model(

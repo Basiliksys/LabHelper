@@ -858,7 +858,8 @@ class StealthHUD(QtWidgets.QWidget):
         if cleaned:
             if len(cleaned) > 220:
                 cleaned = "…" + cleaned[-219:].lstrip()
-            self.live_caption_label.setText(f"⚡ Live: {cleaned}")
+            display = cleaned if cleaned.startswith("🎙") else f"⚡ Live: {cleaned}"
+            self.live_caption_label.setText(display)
             self.live_caption_label.setVisible(True)
         else:
             self.live_caption_label.clear()
@@ -1531,7 +1532,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.dragPosition = None
         screen = QtWidgets.QApplication.primaryScreen()
         avail_h = screen.availableGeometry().height() if screen is not None else 800
-        self.resize(520, min(700, max(500, avail_h - 80)))
+        self.setMinimumSize(540, 460)
+        self.resize(620, min(780, max(540, avail_h - 60)))
         self.setStyleSheet("""
             QDialog {
                 background-color: #14161c;
@@ -1629,6 +1631,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         scroll = QtWidgets.QScrollArea(self)
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         scroll_content = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(scroll_content)
@@ -1642,6 +1645,9 @@ class SettingsDialog(QtWidgets.QDialog):
 
         layout.addWidget(QtWidgets.QLabel("Основна модель Gemini (при збої автоматично спрацює fallback):"))
         self.combo_model = Dropdown()
+        self.combo_model.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_model.setMinimumContentsLength(18)
+        self.combo_model.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         current_model = normalize_model_name(config.get("gemini_model"))
         for model_id, description in SUPPORTED_MODELS.items():
             self.combo_model.addItem(f"{model_id} — {description}", model_id)
@@ -1654,6 +1660,9 @@ class SettingsDialog(QtWidgets.QDialog):
 
         layout.addWidget(QtWidgets.QLabel("Live API модель (для режиму ⚡ Live):"))
         self.combo_live_model = Dropdown()
+        self.combo_live_model.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_live_model.setMinimumContentsLength(18)
+        self.combo_live_model.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         current_live_model = (config.get("live_model") or "gemini-3.5-transcribe-live").strip()
         for model_id, description in LIVE_MODELS.items():
             self.combo_live_model.addItem(f"{model_id} — {description}", model_id)
@@ -1667,6 +1676,9 @@ class SettingsDialog(QtWidgets.QDialog):
         layout.addWidget(QtWidgets.QLabel("Профіль лабораторної (швидке перемикання між предметами):"))
         profile_layout = QtWidgets.QHBoxLayout()
         self.combo_profile = Dropdown()
+        self.combo_profile.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_profile.setMinimumContentsLength(18)
+        self.combo_profile.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.combo_profile.currentIndexChanged.connect(self._on_profile_selected)
         btn_save_prof = QtWidgets.QPushButton("💾 Зберегти")
         btn_save_prof.setToolTip("Зберегти поточну папку та звіт як профіль")
@@ -1732,6 +1744,8 @@ class SettingsDialog(QtWidgets.QDialog):
         microphone_label = QtWidgets.QLabel("&Мікрофон")
         self.combo_microphone = Dropdown(on_before_popup=self._refresh_microphones, min_popup_width=360)
         self.combo_microphone.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_microphone.setMinimumContentsLength(18)
+        self.combo_microphone.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         microphone_label.setBuddy(self.combo_microphone)
         microphone_row.addWidget(microphone_label)
         microphone_row.addWidget(self.combo_microphone, 1)
@@ -1774,7 +1788,12 @@ class SettingsDialog(QtWidgets.QDialog):
         )
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
-        outer_layout.addWidget(btns)
+        bottom_row = QtWidgets.QHBoxLayout()
+        bottom_row.addWidget(btns, 1)
+        size_grip = QtWidgets.QSizeGrip(self)
+        size_grip.setFixedSize(14, 14)
+        bottom_row.addWidget(size_grip, 0, QtCore.Qt.AlignBottom | QtCore.Qt.AlignRight)
+        outer_layout.addLayout(bottom_row)
 
         self._signal_update_check_done.connect(self._on_update_check_done)
 

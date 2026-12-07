@@ -38,9 +38,6 @@ def build_live_connect_config(
         "context_window_compression": types.ContextWindowCompressionConfig(
             sliding_window=types.SlidingWindow()
         ),
-        "realtime_input_config": types.RealtimeInputConfig(
-            activity_handling=types.ActivityHandling.NO_INTERRUPTION
-        ),
     }
 
     cleaned_instruction = (system_instruction or "").strip()
@@ -396,7 +393,8 @@ class LiveSessionManager:
                     stop_session.set()
                     break
                 if item == _SENTINEL_END_TURN:
-                    await session.send_realtime_input(audio_stream_end=True)
+                    if transcribe_only:
+                        await session.send_realtime_input(audio_stream_end=True)
                 elif isinstance(item, (bytes, bytearray)) and len(item) > 0:
                     await session.send_realtime_input(
                         audio=types.Blob(data=bytes(item), mime_type="audio/pcm;rate=16000")

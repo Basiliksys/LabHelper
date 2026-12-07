@@ -57,7 +57,7 @@ if load_dotenv is not None:
 
 KEYRING_SERVICE = "LabDefenseCopilot"
 KEYRING_USERNAME = "gemini_api_key"
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 GITHUB_REPO = "Basiliksys/LabHelper"
 
 SUPPORTED_MODELS = {
@@ -67,7 +67,6 @@ SUPPORTED_MODELS = {
     "gemini-3.8-flash": "Gemini 3.8 Flash (просунута Flash)",
     "gemini-4-hydrogen": "Gemini 4 Hydrogen (швидка мультимодальна Gemini 4)",
     "gemini-3.1-flash-lite": "Gemini 3.1 Flash-Lite (швидкий резерв)",
-    "gemini-4-carbon": "Gemini 4 Carbon (максимальний reasoning, Paid Tier)",
 }
 
 LIVE_MODELS = {
@@ -83,8 +82,9 @@ DEPRECATED_MODEL_MAP = {
     "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
     "gemini-2.5-flash": "gemini-4-hydrogen",
     "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
-    "gemini-2.5-pro": "gemini-4-carbon",
-    "gemini-4-argon": "gemini-4-carbon",
+    "gemini-2.5-pro": "gemini-4-hydrogen",
+    "gemini-4-argon": "gemini-4-hydrogen",
+    "gemini-4-carbon": "gemini-4-hydrogen",
 }
 
 

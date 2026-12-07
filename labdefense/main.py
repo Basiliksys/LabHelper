@@ -103,11 +103,13 @@ class LabDefenseApp:
         )
 
         # 4b. Live API Session Manager (optional WebSocket real-time mode)
+        self._is_dictating = False
+        self._dictation_live_parts: list[str] = []
         self.live_client = LiveSessionManager(
             api_key=self.config.get("gemini_api_key", ""),
             model_name=self.config.get("live_model", "gemini-3.5-transcribe-live"),
             system_instruction=self._get_live_system_instruction(),
-            on_interim_transcript=self.hud.signal_live_transcript.emit,
+            on_interim_transcript=self._on_live_interim_transcript,
             on_final_transcript=self._on_live_final_transcript,
             on_live_answer_chunk=self._on_live_answer_chunk,
             on_live_answer_done=self._on_live_answer_done,
@@ -231,14 +233,29 @@ class LabDefenseApp:
 
     def _handle_toggle_dictation(self, enabled: bool):
         if enabled:
+            self._is_dictating = True
+            self._dictation_live_parts = []
             self.audio.start_dictation()
             self.hud.signal_status.emit("Диктування...", "#ef4444")
+            self.hud.signal_live_transcript.emit("🎙 Диктування... говоріть (натисніть ⏹ для вставки)")
             return
+        self._is_dictating = False
         wav_bytes = self.audio.stop_dictation()
+        if self.live_client.is_running and is_transcribe_model(self.live_client.model_name):
+            self.live_client.end_audio_turn()
+        live_text = " ".join(self._dictation_live_parts).strip()
+        self._dictation_live_parts = []
+        if live_text:
+            self.hud.signal_dictation_text.emit(live_text)
+            self.hud.signal_live_transcript.emit("")
+            self._restore_listening_status()
+            return
         if not wav_bytes:
+            self.hud.signal_live_transcript.emit("")
             self._restore_listening_status()
             return
         self.hud.signal_status.emit("Транскрипція...", "#b388ff")
+        self.hud.signal_live_transcript.emit("🎙 Розпізнавання...")
         threading.Thread(
             target=self._process_dictation_worker,
             args=(wav_bytes,),
@@ -247,11 +264,18 @@ class LabDefenseApp:
 
     def _process_dictation_worker(self, wav_bytes: bytes):
         try:
-            text = self.ai.transcribe_audio(wav_bytes)
+            text = self.ai.transcribe_audio(
+                wav_bytes,
+                on_chunk=lambda t: self.hud.signal_live_transcript.emit(f"🎙 {t}"),
+            )
             if text:
                 self.hud.signal_dictation_text.emit(text)
+                self.hud.signal_live_transcript.emit("")
+            else:
+                self.hud.signal_live_transcript.emit("🎙 Мовлення не розпізнано — спробуйте ще раз")
         except Exception as e:
             print(f"[Dictation] Error: {e}")
+            self.hud.signal_live_transcript.emit("")
         finally:
             self._restore_listening_status()
 
@@ -272,9 +296,14 @@ class LabDefenseApp:
 
     def _get_live_system_instruction(self) -> str:
         mode = self.config.get("assistant_mode", "defense")
-        has_context = bool((self.context_loader.cached_context or "").strip() or self.context_loader.pdf_bytes)
+        ctx = (self.context_loader.cached_context or "").strip()
+        has_context = bool(ctx or self.context_loader.pdf_bytes)
         if mode == "dub" or not has_context:
             return DUB_SYSTEM_INSTRUCTION
+        if ctx:
+            if len(ctx) > 80_000:
+                ctx = ctx[:80_000] + "\n...[контекст скорочено для Live API]"
+            return f"{DEFENSE_SYSTEM_INSTRUCTION}\n\n=== КОНТЕКСТ ЛАБОРАТОРНОЇ РОБОТИ ===\n{ctx}"
         return DEFENSE_SYSTEM_INSTRUCTION
 
     def _handle_toggle_live(self, enabled: bool):
@@ -320,6 +349,8 @@ class LabDefenseApp:
                 self.hud.signal_status.emit("Пауза", "#ffaa00")
 
     def _on_pcm_chunk(self, pcm_bytes: bytes, rms: float, is_speaking: bool):
+        if self._is_dictating and not is_transcribe_model(self.live_client.model_name):
+            return
         if self.live_client.is_running:
             self.live_client.push_pcm_chunk(pcm_bytes)
 
@@ -327,9 +358,23 @@ class LabDefenseApp:
         if self.live_client.is_running:
             self.live_client.end_audio_turn()
 
+    def _on_live_interim_transcript(self, text: str):
+        if self._is_dictating:
+            cleaned = (text or "").strip()
+            parts = self._dictation_live_parts + ([cleaned] if cleaned else [])
+            preview = " ".join(parts).strip()
+            if preview:
+                self.hud.signal_live_transcript.emit(f"🎙 {preview}")
+            return
+        self.hud.signal_live_transcript.emit(text)
+
     def _on_live_final_transcript(self, transcript: str):
         cleaned = (transcript or "").strip()
         if len(cleaned) < 2:
+            return
+        if self._is_dictating:
+            self._dictation_live_parts.append(cleaned)
+            self.hud.signal_live_transcript.emit(f"🎙 {' '.join(self._dictation_live_parts)}")
             return
         self.hud.signal_live_transcript.emit(cleaned)
         self.hud.signal_status.emit("Обробка...", "#b388ff")
@@ -509,6 +554,12 @@ class LabDefenseApp:
         )
         self.ai.set_context(self.context_loader.cached_context, self.context_loader.pdf_bytes)
         self.hud.set_context_text(self.context_loader.cached_context)
+        if self.live_client.is_running:
+            self.live_client.update_settings(
+                api_key=self.config.get("gemini_api_key", ""),
+                model_name=self.config.get("live_model", "gemini-3.5-transcribe-live"),
+                system_instruction=self._get_live_system_instruction(),
+            )
         return self.context_loader.get_summary()
 
     def _handle_close_app(self):

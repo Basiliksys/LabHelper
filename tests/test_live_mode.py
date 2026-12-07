@@ -44,19 +44,13 @@ def test_live_models_and_build_connect_config():
     assert cfg_direct.context_window_compression is not None
     assert cfg_direct.system_instruction.parts[0].text == "Коротко відповідай українською."
     assert cfg_direct.thinking_config is None
-    assert (
-        cfg_direct.realtime_input_config.activity_handling
-        == types.ActivityHandling.NO_INTERRUPTION
-    )
+    assert cfg_direct.realtime_input_config is None
 
     cfg_think = build_live_connect_config("gemini-3.8-live-extended-thinking")
     assert cfg_think.response_modalities == [types.Modality.AUDIO]
     assert cfg_think.thinking_config is not None
     assert str(cfg_think.thinking_config.thinking_level).lower().endswith("low")
-    assert (
-        cfg_think.realtime_input_config.activity_handling
-        == types.ActivityHandling.NO_INTERRUPTION
-    )
+    assert cfg_think.realtime_input_config is None
 
 
 def test_extract_live_server_events_handles_all_fields():
@@ -265,6 +259,24 @@ def test_live_session_manager_preserves_output_on_interrupted():
     mgr.stop()
 
     assert done == ["Початок відповіді.", "Продовження після паузи."]
+
+
+def test_live_session_manager_skips_audio_stream_end_for_direct_live():
+    fake_session = _FakeLiveSession([])
+    mgr = LiveSessionManager(
+        api_key="test-key",
+        model_name="gemini-3.8-live",
+        client_factory=_make_fake_client_factory(fake_session),
+    )
+    mgr.start()
+    time.sleep(0.05)
+    mgr.push_pcm_chunk(b"\x01\x02" * 160)
+    mgr.end_audio_turn()
+    time.sleep(0.1)
+    mgr.stop()
+
+    assert any("audio" in call for call in fake_session.sent_inputs)
+    assert not any(call.get("audio_stream_end") is True for call in fake_session.sent_inputs)
 
 
 def test_audio_capture_and_hud_live_ui_integration():

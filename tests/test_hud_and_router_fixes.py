@@ -7,8 +7,9 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5 import QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
+from labdefense.ai_assistant import AIAssistant
 from labdefense.context_loader import ContextLoader
 from labdefense.dropdown import Dropdown
 from labdefense.first_run import FirstRunWizard
@@ -61,6 +62,9 @@ def test_settings_dialog_update_check_is_non_blocking_and_scrollable():
     try:
         scroll_areas = dialog.findChildren(QtWidgets.QScrollArea)
         assert len(scroll_areas) == 1
+        assert scroll_areas[0].horizontalScrollBarPolicy() == QtCore.Qt.ScrollBarAlwaysOff
+        assert len(dialog.findChildren(QtWidgets.QSizeGrip)) >= 1
+        assert dialog.width() >= 600
 
         fake_release = types.SimpleNamespace(tag="v1.1.5", version="1.1.5")
         with patch("labdefense.stealth_hud.check_for_update", return_value=fake_release):
@@ -166,3 +170,26 @@ def test_open_settings_skips_context_reload_when_paths_unchanged():
         assert on_reload.call_count == 1
     finally:
         hud.close()
+
+
+def test_update_live_transcript_preserves_dictation_prefix():
+    _ensure_qapp()
+    hud = StealthHUD({"stealth_mode": False})
+    try:
+        hud.update_live_transcript("🎙 Привіт світ")
+        assert hud.live_caption_label.isHidden() is False
+        assert hud.live_caption_label.text() == "🎙 Привіт світ"
+
+        hud.update_live_transcript("Тестове питання")
+        assert hud.live_caption_label.text() == "⚡ Live: Тестове питання"
+    finally:
+        hud.close()
+
+
+def test_transcribe_audio_forwards_on_chunk():
+    assistant = AIAssistant(api_key="test-key")
+    cb = MagicMock()
+    with patch.object(assistant, "_stream_with_fallback", return_value="розпізнаний текст") as mock_stream:
+        out = assistant.transcribe_audio(b"RIFF....", on_chunk=cb)
+    assert out == "розпізнаний текст"
+    assert mock_stream.call_args.kwargs["on_chunk"] is cb

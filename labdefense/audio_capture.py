@@ -444,6 +444,8 @@ class AudioCapture:
                     ):
                         self._dictation_frames.append(mic_chunk)
                         self._dictation_sample_count += len(mic_chunk)
+                if self._live_streaming and self.on_pcm_chunk and len(mic_chunk) > 0:
+                    self.on_pcm_chunk(mic_chunk.tobytes(), mic_rms, True)
                 if self.on_level_update:
                     self.on_level_update(mic_rms)
                 continue
