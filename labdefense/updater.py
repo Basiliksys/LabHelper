@@ -52,8 +52,10 @@ def check_for_update(
     current_version: str = APP_VERSION,
     repo: str = GITHUB_REPO,
     timeout: float = 10.0,
+    platform: Optional[str] = None,
 ) -> Optional[ReleaseInfo]:
     """Checks GitHub Releases API for a newer version; returns ReleaseInfo or None."""
+    target_platform = platform if platform is not None else sys.platform
     api_url = f"https://api.github.com/repos/{repo}/releases/latest"
     req = urllib.request.Request(
         api_url,
@@ -79,19 +81,35 @@ def check_for_update(
     exe_url = ""
     exe_size = 0
     assets = data.get("assets") or []
-    for asset in assets:
-        name = (asset.get("name") or "").lower()
-        if name == "labdefense.exe":
-            exe_url = asset.get("browser_download_url") or ""
-            exe_size = int(asset.get("size") or 0)
-            break
-    if not exe_url:
+    if target_platform == "darwin":
         for asset in assets:
             name = (asset.get("name") or "").lower()
-            if name.endswith(".exe"):
+            if name.endswith(".dmg"):
+                exe_url = asset.get("browser_download_url") or ""
+                exe_size = int(asset.get("size") or 0)
+                if "arm64" in name or "macos" in name:
+                    break
+        if not exe_url:
+            for asset in assets:
+                name = (asset.get("name") or "").lower()
+                if name.endswith(".zip") and ("macos" in name or "darwin" in name):
+                    exe_url = asset.get("browser_download_url") or ""
+                    exe_size = int(asset.get("size") or 0)
+                    break
+    else:
+        for asset in assets:
+            name = (asset.get("name") or "").lower()
+            if name == "labdefense.exe":
                 exe_url = asset.get("browser_download_url") or ""
                 exe_size = int(asset.get("size") or 0)
                 break
+        if not exe_url:
+            for asset in assets:
+                name = (asset.get("name") or "").lower()
+                if name.endswith(".exe"):
+                    exe_url = asset.get("browser_download_url") or ""
+                    exe_size = int(asset.get("size") or 0)
+                    break
 
     return ReleaseInfo(
         version=tag.lstrip("vV"),

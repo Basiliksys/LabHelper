@@ -20,12 +20,16 @@ except ImportError:
 
 
 def _get_base_dir() -> Path:
-    """Returns %APPDATA%\\LabDefense when frozen (.exe), or repository root when running from source."""
+    """Returns OS-appropriate config directory when frozen, or repository root when running from source."""
     if getattr(sys, "frozen", False):
-        appdata = os.environ.get("APPDATA")
-        if appdata:
-            return Path(appdata) / "LabDefense"
-        return Path.home() / "AppData" / "Roaming" / "LabDefense"
+        if sys.platform == "darwin":
+            return Path.home() / "Library" / "Application Support" / "LabDefense"
+        if sys.platform == "win32":
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                return Path(appdata) / "LabDefense"
+            return Path.home() / "AppData" / "Roaming" / "LabDefense"
+        return Path.home() / ".config" / "LabDefense"
     return Path(__file__).resolve().parent.parent
 
 
@@ -46,7 +50,7 @@ def _migrate_legacy_exe_files(target_dir: Path, exe_dir: Optional[Path] = None):
 
 
 BASE_DIR = _get_base_dir()
-if getattr(sys, "frozen", False):
+if getattr(sys, "frozen", False) and sys.platform == "win32":
     _migrate_legacy_exe_files(BASE_DIR)
 
 CONFIG_FILE = BASE_DIR / "config.json"

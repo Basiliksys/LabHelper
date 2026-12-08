@@ -1,12 +1,15 @@
 google-genai>=1.0.0
 PyQt5>=5.15.0
-pyaudiowpatch>=0.2.12.6
+pyaudiowpatch>=0.2.12.6; sys_platform == "win32"
+sounddevice>=0.4.6; sys_platform == "darwin"
 numpy>=1.24.0
-keyboard>=0.13.5
+keyboard>=0.13.5; sys_platform == "win32"
+pynput>=1.7.7; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"
 python-dotenv>=1.0.0
 python-docx>=1.1.0
 Pillow>=10.0.0
 keyring>=25.0.0
-proc-tap>=1.0.0
+proc-tap>=1.0.0; sys_platform == "win32"
 pypdf>=4.0.0
 pytest>=8.0.0

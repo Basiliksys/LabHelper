@@ -16,7 +16,120 @@ try:
 except ImportError as e:
     pyaudio = None
     PYAUDIO_AVAILABLE = False
-    print(f"[AudioCapture] pyaudiowpatch not available ({e}). Audio capture disabled.")
+
+try:
+    import sounddevice as sd
+    SOUNDDEVICE_AVAILABLE = True
+except ImportError:
+    sd = None
+    SOUNDDEVICE_AVAILABLE = False
+
+if not PYAUDIO_AVAILABLE and not SOUNDDEVICE_AVAILABLE:
+    print("[AudioCapture] Neither pyaudiowpatch nor sounddevice is available. Audio capture disabled.")
+
+
+_LOOPBACK_HINTS = ("blackhole", "loopback", "soundflower", "vb-cable")
+
+
+def _is_virtual_loopback_name(name: str) -> bool:
+    low = (name or "").lower()
+    return any(tok in low for tok in _LOOPBACK_HINTS)
+
+
+def _sd_input_devices(devices_list: Optional[Any] = None) -> dict[str, dict]:
+    """Lists physical input microphones via sounddevice, excluding virtual loopback drivers."""
+    if devices_list is None:
+        if not SOUNDDEVICE_AVAILABLE or sd is None:
+            return {}
+        devices_list = sd.query_devices()
+    devices: dict[str, dict] = {}
+    for idx, dev in enumerate(devices_list):
+        max_ch = int(dev.get("max_input_channels", 0) or 0)
+        name = str(dev.get("name", f"Device {idx}"))
+        if max_ch <= 0 or _is_virtual_loopback_name(name):
+            continue
+        key = name
+        ordinal = 2
+        while key in devices:
+            key = f"{name} #{ordinal}"
+            ordinal += 1
+        devices[key] = {
+            "index": int(dev.get("index", idx)),
+            "name": name,
+            "defaultSampleRate": float(dev.get("default_samplerate", 48000) or 48000),
+            "maxInputChannels": max_ch,
+        }
+    return devices
+
+
+def _sd_loopback_device(devices_list: Optional[Any] = None) -> Optional[dict]:
+    """Finds the first installed virtual loopback input device (e.g. BlackHole 2ch) on macOS."""
+    if devices_list is None:
+        if not SOUNDDEVICE_AVAILABLE or sd is None:
+            return None
+        devices_list = sd.query_devices()
+    for idx, dev in enumerate(devices_list):
+        max_ch = int(dev.get("max_input_channels", 0) or 0)
+        name = str(dev.get("name", ""))
+        if max_ch > 0 and _is_virtual_loopback_name(name):
+            return {
+                "index": int(dev.get("index", idx)),
+                "name": name,
+                "defaultSampleRate": float(dev.get("default_samplerate", 48000) or 48000),
+                "maxInputChannels": max_ch,
+            }
+    return None
+
+
+class _SoundDeviceStreamAdapter:
+    """Adapter around sounddevice.InputStream exposing PyAudio-like non-blocking read methods."""
+
+    def __init__(self, device_index: Optional[int], rate: int, channels: int):
+        self._channels = max(1, int(channels))
+        self._lock = threading.Lock()
+        self._chunks: deque[bytes] = deque(maxlen=64)
+        self._avail_frames = 0
+        self._stream = sd.InputStream(
+            device=device_index,
+            samplerate=int(rate),
+            channels=self._channels,
+            dtype="int16",
+            blocksize=1024,
+            callback=self._callback,
+        )
+        self._stream.start()
+
+    def _callback(self, indata, frames, _time_info, _status):
+        raw = bytes(indata)
+        with self._lock:
+            if len(self._chunks) == self._chunks.maxlen:
+                dropped = self._chunks.popleft()
+                self._avail_frames = max(0, self._avail_frames - len(dropped) // (2 * self._channels))
+            self._chunks.append(raw)
+            self._avail_frames += int(frames)
+
+    def get_read_available(self) -> int:
+        with self._lock:
+            return self._avail_frames
+
+    def read(self, _num_frames: int, exception_on_overflow: bool = False) -> bytes:
+        with self._lock:
+            if not self._chunks:
+                return b""
+            data = b"".join(self._chunks)
+            self._chunks.clear()
+            self._avail_frames = 0
+            return data
+
+    def close(self):
+        try:
+            self._stream.stop()
+        except Exception:
+            pass
+        try:
+            self._stream.close()
+        except Exception:
+            pass
 
 
 def _microphone_devices(p: Any) -> dict[str, dict]:
@@ -147,7 +260,7 @@ class AudioCapture:
         self.microphone_device = device
 
     def list_microphones(self) -> Optional[list[str]]:
-        if not PYAUDIO_AVAILABLE:
+        if not PYAUDIO_AVAILABLE and not SOUNDDEVICE_AVAILABLE:
             return []
         if self.is_running:
             result: Future[Optional[list[str]]] = Future()
@@ -155,6 +268,12 @@ class AudioCapture:
             try:
                 return result.result(timeout=1.5)
             except TimeoutError:
+                return None
+        if not PYAUDIO_AVAILABLE and SOUNDDEVICE_AVAILABLE:
+            try:
+                return list(_sd_input_devices())
+            except Exception as e:
+                print(f"[AudioCapture] Could not list sounddevice microphones: {e}")
                 return None
         try:
             with pyaudio.PyAudio() as p:
@@ -201,8 +320,8 @@ class AudioCapture:
         self._live_streaming = bool(enabled)
 
     def start(self, paused: bool = False):
-        if not PYAUDIO_AVAILABLE:
-            print("[AudioCapture] Audio capture skipped because pyaudiowpatch is unavailable.")
+        if not PYAUDIO_AVAILABLE and not SOUNDDEVICE_AVAILABLE:
+            print("[AudioCapture] Audio capture skipped because no audio backend is available.")
             self.is_running = False
             self.is_paused = bool(paused)
             return
@@ -271,16 +390,59 @@ class AudioCapture:
 
         return streams
 
+    def _open_sounddevice_streams(self, microphone_device: Optional[str]) -> List[Tuple[str, object, int, int]]:
+        """Opens virtual loopback (e.g. BlackHole 2ch) and microphone streams via sounddevice on macOS."""
+        streams: List[Tuple[str, object, int, int]] = []
+        if not SOUNDDEVICE_AVAILABLE or sd is None:
+            return streams
+
+        try:
+            lb_dev = _sd_loopback_device()
+            if lb_dev is not None:
+                lb_rate = int(lb_dev["defaultSampleRate"])
+                lb_ch = max(1, min(2, int(lb_dev["maxInputChannels"])))
+                lb_stream = _SoundDeviceStreamAdapter(lb_dev["index"], lb_rate, lb_ch)
+                streams.append(("loopback", lb_stream, lb_rate, lb_ch))
+                print(f"[AudioCapture] Virtual loopback ready: {lb_dev['name']} ({lb_rate} Hz, {lb_ch} ch)")
+        except Exception as e:
+            print(f"[AudioCapture] Could not open virtual loopback: {e}")
+
+        sd_mics = _sd_input_devices()
+        for selection in (microphone_device, None) if microphone_device else (None,):
+            try:
+                if selection and selection in sd_mics:
+                    mic_dev = sd_mics[selection]
+                    mic_idx = mic_dev["index"]
+                    mic_name = mic_dev["name"]
+                    mic_rate = int(mic_dev["defaultSampleRate"])
+                    mic_ch = max(1, min(2, int(mic_dev["maxInputChannels"])))
+                else:
+                    default_in = sd.query_devices(kind="input")
+                    mic_idx = None
+                    mic_name = str(default_in.get("name", "Default Microphone"))
+                    mic_rate = int(default_in.get("default_samplerate", 48000) or 48000)
+                    mic_ch = max(1, min(2, int(default_in.get("max_input_channels", 1) or 1)))
+                mic_stream = _SoundDeviceStreamAdapter(mic_idx, mic_rate, mic_ch)
+                streams.append(("mic", mic_stream, mic_rate, mic_ch))
+                print(f"[AudioCapture] Microphone ready: {mic_name} ({mic_rate} Hz, {mic_ch} ch)")
+                break
+            except Exception as e:
+                print(f"[AudioCapture] Could not open sounddevice microphone {selection or 'default'}: {e}")
+
+        return streams
+
     @staticmethod
     def _close_streams(p, streams):
-        if p is None:
-            return
         for _, stream, _, _ in streams:
             try:
                 stream.close()
             except Exception:
                 pass
-        p.terminate()
+        if p is not None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
 
     def _read_stream_16k(self, stream, orig_rate: int, channels: int) -> Tuple[np.ndarray, float]:
         """Reads all currently available frames from a stream without blocking and resamples to 16kHz mono."""
@@ -318,7 +480,7 @@ class AudioCapture:
             return np.zeros(0, dtype=np.int16), 0.0
 
     def _capture_loop(self):
-        if not PYAUDIO_AVAILABLE or pyaudio is None:
+        if (not PYAUDIO_AVAILABLE or pyaudio is None) and not SOUNDDEVICE_AVAILABLE:
             self.is_running = False
             return
         p = None
@@ -362,16 +524,26 @@ class AudioCapture:
                 p = None
                 streams = []
                 devices = None
-                try:
-                    p = pyaudio.PyAudio()
+                if PYAUDIO_AVAILABLE and pyaudio is not None:
+                    try:
+                        p = pyaudio.PyAudio()
+                        if refresh is not None:
+                            devices = list(_microphone_devices(p))
+                    except Exception as e:
+                        print(f"[AudioCapture] Could not refresh audio devices: {e}")
                     if refresh is not None:
-                        devices = list(_microphone_devices(p))
-                except Exception as e:
-                    print(f"[AudioCapture] Could not refresh audio devices: {e}")
-                if refresh is not None:
-                    refresh.set_result(devices)
-                if p is not None:
-                    streams = self._open_streams(p, applied_microphone)
+                        refresh.set_result(devices)
+                    if p is not None:
+                        streams = self._open_streams(p, applied_microphone)
+                elif SOUNDDEVICE_AVAILABLE:
+                    try:
+                        if refresh is not None:
+                            devices = list(_sd_input_devices())
+                    except Exception as e:
+                        print(f"[AudioCapture] Could not refresh sounddevice devices: {e}")
+                    if refresh is not None:
+                        refresh.set_result(devices)
+                    streams = self._open_sounddevice_streams(applied_microphone)
                 has_loopback = any(kind == "loopback" for kind, _, _, _ in streams)
 
             if microphone_changed:

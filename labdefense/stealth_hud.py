@@ -40,7 +40,26 @@ CLOSE_BUTTON_STYLE = """
 
 
 def apply_window_stealth(widget: QtWidgets.QWidget, enable: bool = True) -> bool:
-    """Applies Windows API WDA_EXCLUDEFROMCAPTURE to hide a window from Zoom/Meet/OBS."""
+    """Hides a window from screen sharing/capture on Windows (WDA_EXCLUDEFROMCAPTURE) and macOS (NSWindowSharingNone)."""
+    if sys.platform == "darwin":
+        try:
+            import objc
+            ns_view = objc.objc_object(c_void_p=int(widget.winId()))
+            ns_window = ns_view.window()
+            if ns_window is None:
+                return False
+            # NSWindowSharingNone = 0, NSWindowSharingReadOnly = 1
+            ns_window.setSharingType_(0 if enable else 1)
+            # CanJoinAllSpaces (1 << 0) | FullScreenAuxiliary (1 << 8)
+            ns_window.setCollectionBehavior_((1 << 0) | (1 << 8))
+            return True
+        except Exception as e:
+            print(f"[StealthHUD] macOS stealth error: {e}")
+            return False
+
+    if sys.platform != "win32":
+        return False
+
     try:
         hwnd = int(widget.winId())
         try:
@@ -391,6 +410,8 @@ class StealthHUD(QtWidgets.QWidget):
         """)
         self.combo_app.addItem("🔊 Усі програми", None)
         self.combo_app.currentIndexChanged.connect(self._on_target_app_changed)
+        if sys.platform != "win32":
+            self.combo_app.setVisible(False)
 
         header_row2 = QtWidgets.QHBoxLayout()
         header_row2.setSpacing(5)

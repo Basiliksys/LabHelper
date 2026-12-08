@@ -85,6 +85,7 @@ class LabDefenseApp:
         self.hud.set_context_text(self.context_loader.cached_context)
 
         # 4. Audio Capture
+        self._pynput_hotkeys = None
         self.audio = AudioCapture(
             silence_threshold=float(self.config.get("vad_silence_threshold", 90)),
             silence_duration=float(self.config.get("vad_silence_duration", 0.55)),
@@ -131,35 +132,75 @@ class LabDefenseApp:
                 "</div>"
             )
 
-    def _setup_hotkeys(self):
-        if keyboard is None:
-            print("[Hotkeys] Skipping global hotkeys because 'keyboard' is not installed.")
-            return
-        try:
-            h_toggle = self.config.get("hotkey_toggle_hud", "ctrl+shift+h")
-            h_clear = self.config.get("hotkey_clear", "ctrl+shift+c")
-            h_listen = self.config.get("hotkey_toggle_listen", "ctrl+shift+l")
-            h_force = self.config.get("hotkey_force_answer", "ctrl+shift+space")
-            h_focus = self.config.get("hotkey_focus_input", "ctrl+shift+q")
-            h_clip = self.config.get("hotkey_ask_clipboard", "ctrl+shift+v")
-            h_screen = self.config.get("hotkey_ask_screen", "ctrl+shift+s")
-            h_dictate = self.config.get("hotkey_dictate", "ctrl+shift+d")
+    @staticmethod
+    def _to_pynput_hotkey(hotkey: str) -> str:
+        special = {
+            "ctrl": "<ctrl>",
+            "control": "<ctrl>",
+            "shift": "<shift>",
+            "alt": "<alt>",
+            "option": "<alt>",
+            "cmd": "<cmd>",
+            "command": "<cmd>",
+            "win": "<cmd>",
+            "super": "<cmd>",
+            "space": "<space>",
+            "enter": "<enter>",
+            "return": "<enter>",
+            "tab": "<tab>",
+            "esc": "<esc>",
+            "escape": "<esc>",
+        }
+        parts = [p.strip().lower() for p in (hotkey or "").split("+") if p.strip()]
+        return "+".join(special.get(p, p) for p in parts)
 
-            keyboard.add_hotkey(h_toggle, self._hotkey_toggle_visibility)
-            keyboard.add_hotkey(h_clear, self._hotkey_clear)
-            keyboard.add_hotkey(h_listen, self._hotkey_toggle_listen)
-            keyboard.add_hotkey(h_force, self._handle_force_answer)
-            keyboard.add_hotkey(h_focus, self._hotkey_focus_input)
-            keyboard.add_hotkey(h_clip, self._hotkey_ask_clipboard)
-            keyboard.add_hotkey(h_screen, self._hotkey_ask_screen)
-            keyboard.add_hotkey(h_dictate, self._hotkey_toggle_dictation)
-            print(
-                f"[Hotkeys] Registered: {h_toggle} (Show/Hide), {h_clear} (Clear), "
-                f"{h_listen} (Pause/Resume), {h_force} (Force Answer), "
-                f"{h_focus} (Focus Input), {h_clip} (Clipboard), {h_screen} (Screen), {h_dictate} (Dictate)"
-            )
+    def _setup_hotkeys(self):
+        h_toggle = self.config.get("hotkey_toggle_hud", "ctrl+shift+h")
+        h_clear = self.config.get("hotkey_clear", "ctrl+shift+c")
+        h_listen = self.config.get("hotkey_toggle_listen", "ctrl+shift+l")
+        h_force = self.config.get("hotkey_force_answer", "ctrl+shift+space")
+        h_focus = self.config.get("hotkey_focus_input", "ctrl+shift+q")
+        h_clip = self.config.get("hotkey_ask_clipboard", "ctrl+shift+v")
+        h_screen = self.config.get("hotkey_ask_screen", "ctrl+shift+s")
+        h_dictate = self.config.get("hotkey_dictate", "ctrl+shift+d")
+
+        if sys.platform == "win32" and keyboard is not None:
+            try:
+                keyboard.add_hotkey(h_toggle, self._hotkey_toggle_visibility)
+                keyboard.add_hotkey(h_clear, self._hotkey_clear)
+                keyboard.add_hotkey(h_listen, self._hotkey_toggle_listen)
+                keyboard.add_hotkey(h_force, self._handle_force_answer)
+                keyboard.add_hotkey(h_focus, self._hotkey_focus_input)
+                keyboard.add_hotkey(h_clip, self._hotkey_ask_clipboard)
+                keyboard.add_hotkey(h_screen, self._hotkey_ask_screen)
+                keyboard.add_hotkey(h_dictate, self._hotkey_toggle_dictation)
+                print(
+                    f"[Hotkeys] Registered: {h_toggle} (Show/Hide), {h_clear} (Clear), "
+                    f"{h_listen} (Pause/Resume), {h_force} (Force Answer), "
+                    f"{h_focus} (Focus Input), {h_clip} (Clipboard), {h_screen} (Screen), {h_dictate} (Dictate)"
+                )
+            except Exception as e:
+                print(f"[Hotkeys] Could not register global hotkeys: {e}")
+            return
+
+        try:
+            from pynput import keyboard as pynput_kb
+            mapping = {
+                self._to_pynput_hotkey(h_toggle): self._hotkey_toggle_visibility,
+                self._to_pynput_hotkey(h_clear): self._hotkey_clear,
+                self._to_pynput_hotkey(h_listen): self._hotkey_toggle_listen,
+                self._to_pynput_hotkey(h_force): self._handle_force_answer,
+                self._to_pynput_hotkey(h_focus): self._hotkey_focus_input,
+                self._to_pynput_hotkey(h_clip): self._hotkey_ask_clipboard,
+                self._to_pynput_hotkey(h_screen): self._hotkey_ask_screen,
+                self._to_pynput_hotkey(h_dictate): self._hotkey_toggle_dictation,
+            }
+            self._pynput_hotkeys = pynput_kb.GlobalHotKeys(mapping)
+            self._pynput_hotkeys.daemon = True
+            self._pynput_hotkeys.start()
+            print("[Hotkeys] Registered macOS/pynput global hotkeys.")
         except Exception as e:
-            print(f"[Hotkeys] Could not register global hotkeys: {e}")
+            print(f"[Hotkeys] Global hotkeys disabled ({e}).")
 
     def _hotkey_toggle_visibility(self):
         self.hud.signal_toggle_visibility.emit()
@@ -201,6 +242,12 @@ class LabDefenseApp:
             self.hud.signal_update_available.emit(release)
 
     def _handle_start_update(self, release):
+        if sys.platform != "win32":
+            target_url = getattr(release, "exe_url", "") or getattr(
+                release, "html_url", "https://github.com/Basiliksys/LabHelper/releases/latest"
+            )
+            webbrowser.open(target_url)
+            return
         if not getattr(sys, "frozen", False) or not getattr(release, "exe_url", ""):
             webbrowser.open(getattr(release, "html_url", "https://github.com/Basiliksys/LabHelper/releases/latest"))
             return
@@ -568,6 +615,12 @@ class LabDefenseApp:
                 keyboard.unhook_all()
             except Exception:
                 pass
+        if self._pynput_hotkeys is not None:
+            try:
+                self._pynput_hotkeys.stop()
+            except Exception:
+                pass
+            self._pynput_hotkeys = None
         self.live_client.stop()
         self.audio.stop()
 
