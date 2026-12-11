@@ -21,6 +21,10 @@ from labdefense.updater import check_for_update
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011  # Windows 10 version 2004+
 
+MIN_HUD_FONT_SIZE = 10
+MAX_HUD_FONT_SIZE = 36
+RESIZE_MARGIN = 7
+
 
 CLOSE_BUTTON_STYLE = """
     QPushButton {
@@ -148,13 +152,20 @@ class StealthHUD(QtWidgets.QWidget):
             else "defense"
         )
         self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
-        self.hud_font_size = max(10, min(20, int(self.config.get("hud_font_size", 13))))
+        self.hud_font_size = max(
+            MIN_HUD_FONT_SIZE,
+            min(MAX_HUD_FONT_SIZE, int(self.config.get("hud_font_size", 13))),
+        )
 
         self.is_stealth_active = False
         self.is_listening = bool(self.config.get("auto_start_listening", False))
         self._last_status_text = "Слухаю" if self.is_listening else "Пауза"
         self._last_status_color = "#00e676" if self.is_listening else "#ffaa00"
         self.drag_position = None
+        self._resize_edges = ""
+        self._resize_start_global_pos: Optional[QtCore.QPoint] = None
+        self._resize_start_geom: Optional[QtCore.QRect] = None
+        self._pointer_widgets: list[QtWidgets.QWidget] = []
         self._completed_html = ""
         self.context_text = ""
         self._copied_code_blocks: list[str] = []
@@ -182,8 +193,13 @@ class StealthHUD(QtWidgets.QWidget):
     def _init_ui(self):
         self.setWindowFlags(self._build_window_flags())
         self.setMinimumSize(550, 400)
+        self.setMouseTracking(True)
         self.setWindowOpacity(self.config.get("hud_opacity", 0.92))
-        self.resize(max(550, int(self.config.get("hud_width", 560))), self.config.get("hud_height", 560))
+        screen_obj = QtWidgets.QApplication.primaryScreen()
+        avail = screen_obj.availableGeometry() if screen_obj is not None else QtCore.QRect(0, 0, 1920, 1080)
+        init_w = max(550, min(avail.width(), int(self.config.get("hud_width", 560))))
+        init_h = max(400, min(avail.height(), int(self.config.get("hud_height", 560))))
+        self.resize(init_w, init_h)
         self.setStyleSheet("""
             StealthHUD {
                 background-color: #12151c;
@@ -239,6 +255,7 @@ class StealthHUD(QtWidgets.QWidget):
 
         self.container = QtWidgets.QFrame(self)
         self.container.setObjectName("container")
+        self.container.setMouseTracking(True)
         self.container.setStyleSheet("""
             #container {
                 background-color: #12151c;
@@ -614,7 +631,7 @@ class StealthHUD(QtWidgets.QWidget):
         container_layout.addWidget(self.body_widget)
         main_layout.addWidget(self.container)
 
-        for _btn in (
+        self._pointer_widgets = [
             self.stealth_badge,
             self.btn_live,
             self.btn_font_down,
@@ -640,9 +657,11 @@ class StealthHUD(QtWidgets.QWidget):
             self.btn_send,
             self.btn_install_update,
             self.btn_dismiss_update,
-        ):
+        ]
+        for _btn in self._pointer_widgets:
             _btn.setFocusPolicy(QtCore.Qt.NoFocus)
 
+        self._sync_stealth_cursors()
         self._update_mode_ui()
         if self.is_listening:
             self.update_status("Слухаю", "#00e676")
@@ -675,6 +694,46 @@ class StealthHUD(QtWidgets.QWidget):
         ):
             event.accept()
             return True
+        if watched in (self, self.container):
+            etype = event.type()
+            if etype == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+                local_pos = self.mapFromGlobal(event.globalPos())
+                edges = self._hit_test_resize_edges(local_pos)
+                if edges:
+                    self._resize_edges = edges
+                    self._resize_start_global_pos = event.globalPos()
+                    self._resize_start_geom = self.geometry()
+                    event.accept()
+                    return True
+            elif etype == QtCore.QEvent.MouseMove:
+                if self._resize_edges and (event.buttons() & QtCore.Qt.LeftButton):
+                    self._apply_edge_resize(event.globalPos())
+                    event.accept()
+                    return True
+                if event.buttons() == QtCore.Qt.NoButton:
+                    if self.stealth_enabled:
+                        self.unsetCursor()
+                        self.container.unsetCursor()
+                    else:
+                        local_pos = self.mapFromGlobal(event.globalPos())
+                        cursor_shape = self._cursor_for_edges(self._hit_test_resize_edges(local_pos))
+                        if cursor_shape is not None:
+                            self.setCursor(cursor_shape)
+                            self.container.setCursor(cursor_shape)
+                        else:
+                            self.unsetCursor()
+                            self.container.unsetCursor()
+            elif etype == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+                if self._resize_edges:
+                    self._resize_edges = ""
+                    self._resize_start_global_pos = None
+                    self._resize_start_geom = None
+                    self._resize_save_timer.start(200)
+                    event.accept()
+                    return True
+            elif etype == QtCore.QEvent.Leave and not self._resize_edges:
+                self.unsetCursor()
+                self.container.unsetCursor()
         if event.type() == QtCore.QEvent.KeyPress and watched in (
             self, self.input_field, self.text_display
         ):
@@ -701,7 +760,7 @@ class StealthHUD(QtWidgets.QWidget):
         """)
 
     def _adjust_font_size(self, delta: int):
-        new_size = max(10, min(20, self.hud_font_size + delta))
+        new_size = max(MIN_HUD_FONT_SIZE, min(MAX_HUD_FONT_SIZE, self.hud_font_size + delta))
         if new_size == self.hud_font_size:
             return
         self.hud_font_size = new_size
@@ -709,6 +768,75 @@ class StealthHUD(QtWidgets.QWidget):
         self._apply_display_font_size()
         if self.on_save_config:
             self.on_save_config(self.config)
+
+    def _hit_test_resize_edges(self, local_pos: QtCore.QPoint) -> str:
+        """Returns combination of 'L', 'R', 'T', 'B' if local_pos is within RESIZE_MARGIN of a window edge."""
+        w = self.width()
+        h = self.height()
+        x = local_pos.x()
+        y = local_pos.y()
+        if x < 0 or y < 0 or x > w or y > h:
+            return ""
+        edges = ""
+        if not self.is_collapsed and y <= RESIZE_MARGIN:
+            edges += "T"
+        elif not self.is_collapsed and y >= h - RESIZE_MARGIN:
+            edges += "B"
+        if x <= RESIZE_MARGIN:
+            edges += "L"
+        elif x >= w - RESIZE_MARGIN:
+            edges += "R"
+        return edges
+
+    @staticmethod
+    def _cursor_for_edges(edges: str) -> Optional[QtCore.Qt.CursorShape]:
+        if edges in ("TL", "BR"):
+            return QtCore.Qt.SizeFDiagCursor
+        if edges in ("TR", "BL"):
+            return QtCore.Qt.SizeBDiagCursor
+        if edges in ("L", "R"):
+            return QtCore.Qt.SizeHorCursor
+        if edges in ("T", "B"):
+            return QtCore.Qt.SizeVerCursor
+        return None
+
+    def _apply_edge_resize(self, global_pos: QtCore.QPoint):
+        if not self._resize_edges or self._resize_start_global_pos is None or self._resize_start_geom is None:
+            return
+        delta = global_pos - self._resize_start_global_pos
+        rect = QtCore.QRect(self._resize_start_geom)
+        min_w = max(1, self.minimumWidth())
+        min_h = max(1, self.minimumHeight())
+
+        if "L" in self._resize_edges:
+            new_left = min(rect.left() + delta.x(), rect.right() - min_w + 1)
+            rect.setLeft(new_left)
+        elif "R" in self._resize_edges:
+            new_right = max(rect.right() + delta.x(), rect.left() + min_w - 1)
+            rect.setRight(new_right)
+
+        if "T" in self._resize_edges:
+            new_top = min(rect.top() + delta.y(), rect.bottom() - min_h + 1)
+            rect.setTop(new_top)
+        elif "B" in self._resize_edges:
+            new_bottom = max(rect.bottom() + delta.y(), rect.top() + min_h - 1)
+            rect.setBottom(new_bottom)
+
+        self.setGeometry(rect)
+
+    def _sync_stealth_cursors(self):
+        """Replaces pointing-hand / resize cursors with ArrowCursor in stealth mode so cursor shape never leaks."""
+        btn_cursor = QtCore.Qt.ArrowCursor if self.stealth_enabled else QtCore.Qt.PointingHandCursor
+        for widget in getattr(self, "_pointer_widgets", ()):
+            widget.setCursor(btn_cursor)
+        if hasattr(self, "size_grip"):
+            self.size_grip.setCursor(
+                QtCore.Qt.ArrowCursor if self.stealth_enabled else QtCore.Qt.SizeFDiagCursor
+            )
+        if self.stealth_enabled:
+            self.unsetCursor()
+            if hasattr(self, "container"):
+                self.container.unsetCursor()
 
     def _persist_window_size(self):
         if self.is_collapsed:
@@ -824,6 +952,7 @@ class StealthHUD(QtWidgets.QWidget):
                 "background: rgba(255, 255, 255, 10); border: 1px solid rgba(255, 255, 255, 25); border-radius: 4px; }"
                 "QPushButton:hover { background: rgba(255, 255, 255, 25); }"
             )
+        self._sync_stealth_cursors()
 
     def _update_live_button_ui(self):
         if self.live_enabled:
@@ -1388,11 +1517,12 @@ class StealthHUD(QtWidgets.QWidget):
                 f"<a href='copycode:{code_idx}' style='color: #79c0ff; font-size: 10px; "
                 "text-decoration: none;'>[📋 Копіювати код]</a></div>"
             )
+        code_size = max(MIN_HUD_FONT_SIZE, self.hud_font_size - 1)
         return (
             "<div style='background: #090b0f; border: 1px solid #262b36; margin: 4px 0;'>"
             f"{header_html}"
             f"<div style='padding: 6px 8px; font-family: Consolas, monospace; "
-            f"font-size: 12px; color: #a5d6ff;'>{code_html}</div></div>"
+            f"font-size: {code_size}px; color: #a5d6ff;'>{code_html}</div></div>"
         )
 
     def set_context_text(self, context_text: str):
@@ -1451,7 +1581,7 @@ class StealthHUD(QtWidgets.QWidget):
                 )
             if parsed.say_now:
                 safe_say = self._format_inline_styles(html.escape(parsed.say_now))
-                say_size = min(22, self.hud_font_size + 2)
+                say_size = min(MAX_HUD_FONT_SIZE + 4, self.hud_font_size + 2)
                 formatted.append(
                     "<div style='background: rgba(16, 185, 129, 18); border-left: 3px solid #10b981; "
                     f"padding: 6px 8px; margin: 4px 0; font-size: {say_size}px; "
@@ -1503,6 +1633,13 @@ class StealthHUD(QtWidgets.QWidget):
             self.config.update(new_conf)
             if not self.config["show_hover_tooltips"]:
                 QtWidgets.QToolTip.hideText()
+            new_font = max(
+                MIN_HUD_FONT_SIZE,
+                min(MAX_HUD_FONT_SIZE, int(self.config.get("hud_font_size", self.hud_font_size))),
+            )
+            if new_font != self.hud_font_size:
+                self.hud_font_size = new_font
+                self._apply_display_font_size()
             self.active_model_name = normalize_model_name(self.config.get("gemini_model"))
             self.update_status(self._last_status_text, self._last_status_color)
             if config_changed and self.on_save_config:
@@ -1740,6 +1877,18 @@ class SettingsDialog(QtWidgets.QDialog):
         vad_timing_row.addLayout(max_speech_col, 1)
         layout.addLayout(vad_timing_row)
 
+        font_row = QtWidgets.QHBoxLayout()
+        font_row.addWidget(QtWidgets.QLabel("Розмір шрифту HUD (px):"))
+        self.input_font_size = QtWidgets.QSpinBox()
+        self.input_font_size.setRange(MIN_HUD_FONT_SIZE, MAX_HUD_FONT_SIZE)
+        self.input_font_size.setSingleStep(1)
+        self.input_font_size.setSuffix(" px")
+        self.input_font_size.setValue(
+            max(MIN_HUD_FONT_SIZE, min(MAX_HUD_FONT_SIZE, int(config.get("hud_font_size", 13))))
+        )
+        font_row.addWidget(self.input_font_size)
+        layout.addLayout(font_row)
+
         microphone_row = QtWidgets.QHBoxLayout()
         microphone_label = QtWidgets.QLabel("&Мікрофон")
         self.combo_microphone = Dropdown(on_before_popup=self._refresh_microphones, min_popup_width=360)
@@ -1792,6 +1941,8 @@ class SettingsDialog(QtWidgets.QDialog):
         bottom_row.addWidget(btns, 1)
         size_grip = QtWidgets.QSizeGrip(self)
         size_grip.setFixedSize(14, 14)
+        if self.config.get("stealth_mode", True):
+            size_grip.setCursor(QtCore.Qt.ArrowCursor)
         bottom_row.addWidget(size_grip, 0, QtCore.Qt.AlignBottom | QtCore.Qt.AlignRight)
         outer_layout.addLayout(bottom_row)
 
@@ -1938,6 +2089,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "vad_silence_threshold": self.input_threshold.value(),
             "vad_silence_duration": round(self.input_silence_duration.value(), 2),
             "vad_max_speech_duration": float(self.input_max_speech.value()),
+            "hud_font_size": self.input_font_size.value(),
             "auto_rank_models": self.check_auto_rank.isChecked(),
             "auto_start_listening": self.check_auto_start.isChecked(),
             "show_hover_tooltips": self.check_hover_tooltips.isChecked(),
